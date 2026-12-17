@@ -23,8 +23,8 @@ from app.pipeline import (
     run_pipeline,
 )
 from app.pipeline import series_plan
-from app.models import EpisodeOptions, Language, Length, ResearchDepth, SourceFilter
-from app.series import SeriesStore
+from app.models import Audience, EpisodeOptions, Language, Length, ResearchDepth, SourceFilter
+from app.series import SeriesError, SeriesStore
 from app.prompts import PromptStore
 
 log = logging.getLogger(__name__)
@@ -106,6 +106,31 @@ class JobService:
         job = self.store.add(job_dir.name, goal, origin, kind="series_plan")
         SeriesStore(self.settings.series_path, self.settings.episodes_dir).set_plan_job(series_id, job.id)
         self._wake()
+        return job
+
+    def create_planned(self, series_id: str, index: int, origin: str = "web") -> Job:
+        """Turn a planned part of a series into an episode, with the options chosen for the planning."""
+        series_store = SeriesStore(self.settings.series_path, self.settings.episodes_dir)
+        series = series_store.get(series_id)
+        if series is None:
+            raise SeriesError("Reihe nicht gefunden.")
+        plan = series.get("plan") or {}
+        items = plan.get("items") or []
+        if not 0 <= index < len(items):
+            raise SeriesError("Diesen geplanten Teil gibt es nicht (mehr).")
+        plan_job = plan.get("job")
+        stored = {}
+        if plan_job and self.store.get(plan_job):
+            stored = series_plan.load_request(self.job_dir(plan_job)).get("episode_options", {})
+        options = EpisodeOptions(
+            length=Length(stored.get("length", "mittel")), language=Language(stored.get("language", "de")),
+            research_depth=ResearchDepth(stored.get("research_depth", "medium")),
+            audience=Audience(stored.get("audience", "regular")), handout=bool(stored.get("handout")),
+            tts=stored.get("tts", ""), clarify=False,
+            source_filter=SourceFilter(stored.get("source_filter", "all")),
+        )
+        job = self.submit(EpisodeRequest(topic=items[index]["topic"], options=options), origin=origin)
+        series_store.assign_item(series_id, index, job.id)  # before the next await: the worker sees it
         return job
 
     def revise_series_plan(self, job_id: str, instruction: str) -> None:

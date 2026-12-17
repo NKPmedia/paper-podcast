@@ -145,21 +145,38 @@ finished audio as `episode.mp3`.
 
 The bot uses long polling, so it needs no inbound port or webhook.
 
+The bot can do everything the web UI can do to make episodes and series.
+
 | Command | What it does |
 |---|---|
-| any text, or `/neu <Thema>` | Starts a new episode. Buttons for length, research depth, handout, clarifying questions and language, then **▶ Starten**. If Claude has questions, the bot asks them one at a time. |
-| `/aktuell` | Live status of running or waiting jobs. While something is running, you get a **▶ Senden** button for the newest episode instead of the whole episode again. |
-| `/liste` | The last 10 episodes; tap a number to receive one. Episodes that did not finish come with a **🔁** resume button. (`/folge <Nr>` still works.) |
+| any text, or `/neu <Thema>` | Starts a new episode. Buttons for length, research depth, handout, clarifying questions, sources, language and voice, then **▶ Starten**. **⚙️ Mehr Optionen** adds prior knowledge (Vorwissen), extra wishes, changing the topic, the series the episode joins (or a new one), the episode it builds on, prompt additions for this episode, and extra skills. If Claude has questions, the bot asks them one at a time. |
+| `/aktuell` | Live status of running or waiting jobs, including series plannings. While something is running, you get a **▶ Senden** button for the newest episode instead of the whole episode again. |
+| `/liste` | The last 10 episodes; tap a number to receive one. Episodes that did not finish come with a **🔁** resume button and **🗑** to delete them. (`/folge <Nr>` still works.) |
+| `/reihen` | All series. Open one to see its parts and the planned parts, then create one planned part or all of them, remove planned parts, add your own episode as the next part, change the plan in your own words, let Claude plan the continuation, edit the title and common thread, or dissolve the series. |
+| `/planen <Ziel>` | Let Claude plan a new series: number of new parts (or Claude decides), title, and the options for its episodes (length, research depth, language, prior knowledge, handout, sources, voice). The bot follows the planning and sends the plan when it is done. |
 | `/status` | The queue. |
 | `/abbrechen` | Cancel the running job, after a confirmation. |
 
+When the bot asks for text (wishes, a prompt addition, a title, a plan change …),
+just send it as a message; **↩ Zurück** or **✖ Abbrechen** withdraws the question.
+Send `-` to clear a value.
+
 **While an episode runs:**
 - The bot edits one status message as the stages advance, e.g.
-  ✓ Recherche · ▶ **Skript** · Sprache · Audio.
+  ✓ Recherche · ▶ **Skript** · Sprache · Audio. For a part of a series it also shows
+  which part it is.
 - The message has an **✖ Abbrechen** button, which asks for confirmation first.
 - When the episode is done, the MP3 arrives as an audio message with title and
-  summary, followed by chapters and sources.
-- If a job fails, the message names the step that failed and shows a **🔁 Fortsetzen** button, which resumes at that step.
+  summary, followed by chapters and sources. That message has four buttons:
+  - **💡 Folgeideen:** Claude's follow-up suggestions. Tapping one opens a new episode
+    with the same options that builds on this one and continues its series; you can
+    change everything before the start. Or give your own topic.
+  - **📚 Reihe:** add the episode to a series, start a new series with it, move it
+    earlier or later, or take it out.
+  - **🔄 Neu erzeugen:** re-run from a chosen step (e.g. "ab Skript" writes the
+    dialogue again without new research).
+  - **🗑 Löschen**, after a confirmation.
+- If a job fails, the message names the step that failed and shows a **🔁 Fortsetzen** button, which resumes at that step, and **🔄 Ab Schritt …**.
 
 **Episodes started from the web UI** are announced and delivered the same way
 unless `TELEGRAM_NOTIFY_ALL=false`.

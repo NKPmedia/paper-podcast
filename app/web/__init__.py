@@ -38,9 +38,9 @@ from app.tts import TTS_LABELS, resolve_tts
 from app.pipeline import clarify
 from app.pipeline.research import PROFILES, depth_hint
 from app import library
-from app.pipeline import PLAN_STAGE_NAMES, series_plan
+from app.pipeline import PLAN_STAGE_NAMES
 from app.pipeline import STAGE_ARTIFACTS, prompt_context, slugify, stages_for
-from app.prompts import BLOCK_DESCRIPTIONS, PromptStore
+from app.prompts import BLOCK_DESCRIPTIONS, BLOCK_TITLES, PromptStore
 from app.skills import STAGES as SKILL_STAGES
 from app.skills import MAX_ZIP_BYTES, SkillError, SkillStore
 from app.web import series_graph, settings_ui
@@ -75,10 +75,6 @@ SOURCE_FILTER_LABELS = {
 AUDIENCE_LABELS = {
     "regular": "Ich kenne die bisherigen Folgen – Bekanntes nur kurz auffrischen, dafür tiefer einsteigen",
     "newcomer": "Für Neueinsteiger – alles erklären, auch was frühere Folgen schon erklärt haben",
-}
-BLOCK_TITLES = {
-    "personas": "Sprecher", "style": "Stil", "structure": "Aufbau", "research": "Recherche",
-    "script_rules": "Sprechregeln", "handout": "Handout", "system": "Grundregeln",
 }
 ANGLE_LABELS = {
     "overview": "Überblick", "background": "Hintergrund", "core": "Kernergebnisse", "critique": "Kritik",
@@ -792,19 +788,7 @@ def create_app(
         return redirect(f"/series#{series_id}")
 
     def create_planned(series: dict, index: int) -> str:
-        _, job_dir = plan_job_dir(series)
-        stored = series_plan.load_request(job_dir).get("episode_options", {}) if job_dir else {}
-        item = ((series.get("plan") or {}).get("items") or [])[index]
-        options = EpisodeOptions(
-            length=Length(stored.get("length", "mittel")), language=Language(stored.get("language", "de")),
-            research_depth=ResearchDepth(stored.get("research_depth", "medium")),
-            audience=Audience(stored.get("audience", "regular")), handout=bool(stored.get("handout")),
-            tts=stored.get("tts", ""), clarify=False,
-            source_filter=SourceFilter(stored.get("source_filter", "all")),
-        )
-        job = service.submit(EpisodeRequest(topic=item["topic"], options=options), origin="web")
-        series_store.assign_item(series["id"], index, job.id)  # before the next await: the worker sees it
-        return job.id
+        return service.create_planned(series["id"], index, origin="web").id
 
     @app.post("/series/{series_id}/plan/items")
     async def series_plan_items(request: Request, series_id: str):
