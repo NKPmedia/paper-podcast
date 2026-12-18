@@ -2,24 +2,41 @@
 <html lang="de">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{% block title %}{{ settings.podcast_name }}{% endblock %}</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎙️</text></svg>">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="theme-color" content="#2f6db5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1f1f22" media="(prefers-color-scheme: dark)">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="{{ settings.podcast_name }}">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  {% set user = request.session.get("user") %}
+  {% if user %}
+  <meta name="csrf-token" content="{{ csrf }}">
+  <meta name="push-key" content="{{ push_key }}">
+  {% endif %}
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/app.js" defer></script>
 </head>
-<body>
+{% set path = request.url.path %}
+{% set tab = "new" if path.startswith("/new") else "episodes" if path == "/" or path.startswith("/episodes") else "series" if path.startswith("/series") else "more" if path.startswith(("/more", "/prompts", "/skills", "/connections", "/settings")) else "" %}
+<body class="{% if user %}with-tabbar{% endif %}" {% if user %}data-app{% endif %}>
   <header class="topbar">
     <a class="brand" href="/">🎙️ {{ settings.podcast_name }}</a>
-    {% if request.session.get("user") %}
-    <nav>
-      <a href="/" {% if request.url.path == "/" or request.url.path.startswith("/episodes") %}class="active"{% endif %}>Episoden</a>
-      <a href="/series" {% if request.url.path.startswith("/series") %}class="active"{% endif %}>Reihen</a>
-      <a href="/prompts" {% if request.url.path.startswith("/prompts") %}class="active"{% endif %}>Prompts</a>
-      <a href="/skills" {% if request.url.path.startswith("/skills") %}class="active"{% endif %}>Skills</a>
-      <a href="/connections" {% if request.url.path.startswith("/connections") %}class="active"{% endif %}>Verbindungen</a>
-      <a href="/settings" {% if request.url.path.startswith("/settings") %}class="active"{% endif %}>Einstellungen</a>
-      <form method="post" action="/logout" class="inline">
+    {% if user %}
+    <nav class="topnav" aria-label="Hauptmenü">
+      <a href="/" {% if tab == "episodes" %}class="active"{% endif %}>Episoden</a>
+      <a href="/new" {% if tab == "new" %}class="active"{% endif %}>Neue Episode</a>
+      <a href="/series" {% if tab == "series" %}class="active"{% endif %}>Reihen</a>
+      <a href="/prompts" {% if path.startswith("/prompts") %}class="active"{% endif %}>Prompts</a>
+      <a href="/skills" {% if path.startswith("/skills") %}class="active"{% endif %}>Skills</a>
+      <a href="/connections" {% if path.startswith("/connections") %}class="active"{% endif %}>Verbindungen</a>
+      <a href="/settings" {% if path.startswith("/settings") %}class="active"{% endif %}>Einstellungen</a>
+      <a href="/more" {% if path.startswith("/more") %}class="active"{% endif %}>App &amp; Mitteilungen</a>
+      <form method="post" action="/logout" class="inline" data-logout>
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <button class="link">Abmelden</button>
       </form>
@@ -27,8 +44,17 @@
     {% endif %}
   </header>
   <main>
+    <div class="flash offline-banner" data-offline-banner hidden>Du bist offline. Gespeicherte Folgen kannst du weiter hören.</div>
     {% for m in messages %}<div class="flash {{ m.kind }}">{{ m.message }}</div>{% endfor %}
     {% block content %}{% endblock %}
   </main>
+  {% if user %}
+  <nav class="tabbar" aria-label="Hauptmenü">
+    <a href="/" {% if tab == "episodes" %}class="active" aria-current="page"{% endif %}><span class="tab-icon" aria-hidden="true">🎧</span>Episoden</a>
+    <a href="/new" {% if tab == "new" %}class="active" aria-current="page"{% endif %}><span class="tab-icon" aria-hidden="true">＋</span>Neu</a>
+    <a href="/series" {% if tab == "series" %}class="active" aria-current="page"{% endif %}><span class="tab-icon" aria-hidden="true">📚</span>Reihen</a>
+    <a href="/more" {% if tab == "more" %}class="active" aria-current="page"{% endif %}><span class="tab-icon" aria-hidden="true">☰</span>Mehr</a>
+  </nav>
+  {% endif %}
 </body>
 </html>

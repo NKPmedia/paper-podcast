@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Offline · {{ settings.podcast_name }}{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Du bist offline</h1>
+  <p>Diese Seite braucht eine Verbindung zum Server. Sobald du wieder online bist, geht es weiter.</p>
+  <div data-offline-list hidden>
+    <h2>Offline gespeicherte Folgen</h2>
+    <ul class="list" data-offline-items></ul>
+  </div>
+  <div class="actions"><button class="primary" onclick="location.reload()">Erneut versuchen</button></div>
+</section>
+{% endblock %}

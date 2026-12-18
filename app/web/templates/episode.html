@@ -21,7 +21,7 @@
 
   {% if job.active %}
   <p class="progress" data-field="message" aria-live="polite">{{ job.message or "Wartet auf den Start …" }}</p>
-  <p class="hint">{% if job.status == "running" and job.started_at %}<span data-elapsed="{{ job.started_at }}">läuft seit …</span> · {% endif %}Eine Episode dauert meist 10–40 Minuten. Du kannst die Seite schließen – sie wird auf dem Server fertig{% if telegram_enabled %}, und Telegram meldet sich, sobald sie da ist{% endif %}.</p>
+  <p class="hint">{% if job.status == "running" and job.started_at %}<span data-elapsed="{{ job.started_at }}">läuft seit …</span> · {% endif %}Eine Episode dauert meist 10–40 Minuten. Du kannst die App schließen – die Folge wird auf dem Server fertig, und mit eingeschalteten <a href="/more#mitteilungen">Mitteilungen</a> meldet sich die App, sobald sie da ist oder Claude Rückfragen hat{% if telegram_enabled %} (Telegram ebenso){% endif %}.</p>
   <div class="actions">
     <form method="post" action="/episodes/{{ job.id }}/cancel" data-confirm="Episode wirklich abbrechen? Bereits fertige Schritte bleiben erhalten und können später fortgesetzt werden."><input type="hidden" name="csrf" value="{{ csrf }}"><button>Abbrechen</button></form>
   </div>
@@ -75,8 +75,18 @@
 {% endif %}
 
 {% if episode and not job.active %}
-<section class="card">
+<section class="card player" data-player data-episode-id="{{ job.id }}" data-title="{{ episode.title }}"
+         data-artist="{{ settings.podcast_name }}"{% if series %} data-album="{{ series[0].title }}"{% endif %}
+         data-chapters='{{ episode.chapters | map(attribute="start_ms") | list | tojson }}'
+         data-chapter-titles='{{ episode.chapters | map(attribute="title") | list | tojson }}'>
   <audio controls preload="metadata" src="/episodes/{{ job.id }}/audio" id="player"></audio>
+  <div class="player-controls">
+    <button type="button" data-skip="-15" aria-label="15 Sekunden zurück">↺ 15</button>
+    <button type="button" data-skip="30" aria-label="30 Sekunden vor">30 ↻</button>
+    <button type="button" data-rate aria-label="Abspielgeschwindigkeit">1×</button>
+    <button type="button" data-offline-save hidden>📥 Offline speichern</button>
+  </div>
+  <p class="hint" data-resume hidden></p>
   <p class="downloads">
     <a href="/episodes/{{ job.id }}/audio?download=1">⬇ MP3 herunterladen</a> ({{ episode.duration_seconds | duration }} min)
     {% if has_handout %} · <a href="/episodes/{{ job.id }}/handout" target="_blank">📄 Handout (PDF)</a>{% endif %}
@@ -85,7 +95,7 @@
   <h3>Kapitel</h3>
   <ol class="chapters">
     {% for c in episode.chapters %}
-    <li><button class="link" data-seek="{{ c.start_ms / 1000 }}" aria-label="Kapitel {{ loop.index }} abspielen">{{ (c.start_ms // 1000) | duration or "0:00" }}</button> {{ c.title }}</li>
+    <li data-chapter="{{ loop.index0 }}"><button class="link" data-seek="{{ c.start_ms / 1000 }}" aria-label="Kapitel {{ loop.index }} abspielen">{{ (c.start_ms // 1000) | duration or "0:00" }}</button> {{ c.title }}</li>
     {% endfor %}
   </ol>
 </section>
@@ -101,7 +111,7 @@
     <li><strong>{{ f.title }}</strong><br><span class="muted">{{ f.why }}</span>
       <div class="actions">
         <form method="post" action="/episodes/{{ job.id }}/follow-ups/{{ loop.index0 }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">Folge erstellen</button></form>
-        <a href="/?topic={{ f.topic | urlencode }}&amp;follows={{ job.id | urlencode }}{% if series %}&amp;series={{ series[0].id }}{% endif %}">Anpassen …</a>
+        <a href="/new?topic={{ f.topic | urlencode }}&amp;follows={{ job.id | urlencode }}{% if series %}&amp;series={{ series[0].id }}{% endif %}">Anpassen …</a>
       </div></li>
     {% endfor %}
   </ol>
@@ -142,7 +152,7 @@
     {% for action, label in (("up", "↑ Früher einordnen"), ("down", "↓ Später einordnen"), ("remove", "Aus der Reihe nehmen")) %}
     <form method="post" action="/episodes/{{ job.id }}/series"><input type="hidden" name="csrf" value="{{ csrf }}"><button name="action" value="{{ action }}">{{ label }}</button></form>
     {% endfor %}
-    <a href="/?series={{ series[0].id }}">Nächsten Teil erstellen …</a>
+    <a href="/new?series={{ series[0].id }}">Nächsten Teil erstellen …</a>
   </div>
 </section>
 {% elif episode and not job.active %}

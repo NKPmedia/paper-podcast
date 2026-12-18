@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Neue Episode · {{ settings.podcast_name }}{% endblock %}
+{% block content %}
+{% if not claude_ok %}
+<div class="flash error">Claude ist nicht eingerichtet: Es fehlt der Claude-Token. Erzeuge ihn auf deinem Rechner mit <code>claude setup-token</code> und trag ihn unter <a href="/settings#claude">Einstellungen → Claude</a> ein. Bis dahin schlagen Episoden fehl.</div>
+{% endif %}
+<section class="card">
+  <h1>Neue Episode</h1>
+  <p class="hint">Tipp: In der installierten App auf Android kannst du einen Link oder Text aus einer anderen App direkt hierher <b>teilen</b>.</p>
+  <form method="post" action="/episodes">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if prefill.follows %}
+    <input type="hidden" name="follows" value="{{ prefill.follows }}">
+    <p class="hint">Folgeepisode zu <a href="/episodes/{{ prefill.follows }}">{{ prefill.follows_title }}</a> – sie knüpft daran an, statt die Grundlagen zu wiederholen.</p>
+    {% endif %}
+    <label>Thema oder Paper
+      <textarea name="topic" rows="3" required placeholder="z.B. „Das Mamba-Paper von Gu und Dao“ oder „Neue Entwicklungen bei Festkörperbatterien“">{{ prefill.topic }}</textarea>
+    </label>
+    <div class="row">
+      <label>Länge
+        <select name="length">{% for value, label in lengths.items() %}<option value="{{ value }}" {% if value == "mittel" %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      </label>
+      <label>Recherche-Tiefe
+        <select name="depth">{% for value, label in depths.items() %}<option value="{{ value }}" {% if value == "medium" %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      </label>
+      <label>Sprache
+        <select name="language">{% for value, label in languages.items() %}<option value="{{ value }}" {% if value == settings.default_language %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      </label>
+    </div>
+    <div class="row">
+      <label>Sprachausgabe
+        <select name="tts">
+          <option value="edge" {% if tts_default == "edge" %}selected{% endif %}>Edge{% if gemini_ready %} – Gemini springt bei Problemen ein{% else %} (kostenlos){% endif %}</option>
+          <option value="gemini" {% if tts_default == "gemini" %}selected{% endif %} {% if not gemini_ready %}disabled{% endif %}>Gemini{% if gemini_ready %} – Edge springt bei Problemen ein{% else %} (erst Gemini-Key unter Einstellungen → Stimmen eintragen){% endif %}</option>
+        </select>
+      </label>
+      <label>Quellen
+        <select name="source_filter">{% for value, label in source_filters.items() %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select>
+      </label>
+      <label>Vorwissen
+        <select name="audience">{% for value, label in audiences.items() %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select>
+      </label>
+      {% if all_series %}
+      <label>Reihe <span class="hint">optional – wird der nächste Teil</span>
+        <select name="series"><option value="">Keine Reihe</option>{% for s in all_series %}<option value="{{ s.id }}" {% if s.id == prefill.series %}selected{% endif %}>{{ s.title }} (Teil {{ s.episodes | length + 1 }})</option>{% endfor %}</select>
+      </label>
+      {% endif %}
+    </div>
+    <label class="check"><input type="checkbox" name="clarify" checked> Rückfragen erlauben – ist das Thema unklar, fragt Claude vor der Recherche nach (bis zu 10 Fragen mit Antwortvorschlägen)</label>
+    <label class="check"><input type="checkbox" name="handout"> Handout als PDF – mit Abbildungen und den Formeln, die im Gespräch nur in Worten erklärt werden</label>
+    <label>Zusätzliche Wünsche <span class="hint">optional</span>
+      <input name="extra" placeholder="z.B. Fokus auf praktische Anwendungen, oder: für Einsteiger erklären">
+    </label>
+    <details>
+      <summary>Erweitert: Prompt nur für diese Episode anpassen</summary>
+      <p class="hint">Text in einem Feld wird an den jeweiligen Prompt-Block angehängt – dauerhaft änderst du die Blöcke unter <a href="/prompts">Prompts</a>.</p>
+      {% for name in prompt_names %}
+      <label>{{ block_titles[name] }} <span class="hint">{{ blocks.get(name, "") }}</span>
+        <textarea name="block_{{ name }}" rows="2"></textarea>
+      </label>
+      {% endfor %}
+      <fieldset>
+        <legend>Zusätzliche Skills für diese Episode</legend>
+        {% for skill in skills.values() %}
+        {% set always = [] %}{% for stage, names in stage_config.items() %}{% if skill.name in names %}{% set _ = always.append(stage) %}{% endif %}{% endfor %}
+        <label class="check skill-option"><input type="checkbox" name="extra_skills" value="{{ skill.name }}" {% if always %}disabled{% endif %}>
+          <span><b>{{ skill.name }}</b>{% if always %} <span class="hint">(ist ohnehin aktiv)</span>{% endif %}<br><span class="hint">{{ skill.description }}</span></span></label>
+        {% endfor %}
+      </fieldset>
+    </details>
+    <button class="primary">Episode erstellen</button>
+  </form>
+</section>
+
+{% endblock %}
