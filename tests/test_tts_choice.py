@@ -62,7 +62,7 @@ def test_tts_choice_in_the_form(web_settings):
     keyed = web_settings.model_copy(update={"gemini_api_key": "key", "tts_provider": "edge"})
     with make_client(keyed) as client:
         login(client)
-        form = client.get("/").text
+        form = client.get("/new").text
         assert 'value="edge" selected' in form and "Gemini springt bei Problemen ein" in form
         response = client.post("/episodes", data={"csrf": csrf(client), "topic": "X", "length": "kurz",
                                                   "depth": "quick", "tts": "gemini"})
@@ -73,4 +73,4 @@ def test_tts_choice_in_the_form(web_settings):
 
     with make_client(web_settings) as client:  # without a key Gemini cannot be chosen
         login(client)
-        assert "erst Gemini-Key unter Einstellungen" in client.get("/").text
+        assert "erst Gemini-Key unter Einstellungen" in client.get("/new").text

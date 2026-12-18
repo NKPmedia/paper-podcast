@@ -23,7 +23,8 @@ DB_NAME = "app.sqlite3"
 
 # Environment variables that must never reach the Claude subprocess, should anyone
 # set them anyway. Claude itself only needs its token.
-SECRET_ENV_VARS = ("TELEGRAM_BOT_TOKEN", "WEB_PASSWORD_HASH", "SESSION_SECRET", "FEED_TOKEN", "GEMINI_API_KEY")
+SECRET_ENV_VARS = ("TELEGRAM_BOT_TOKEN", "WEB_PASSWORD_HASH", "SESSION_SECRET", "FEED_TOKEN", "GEMINI_API_KEY",
+                   "VAPID_PRIVATE_KEY")
 
 
 class Settings(BaseModel):
@@ -50,6 +51,9 @@ class Settings(BaseModel):
 
     # Podcast feed
     feed_token: str = ""  # generated on first start
+
+    # Push notifications to the installed web app: this server's VAPID key, generated on first start
+    vapid_private_key: str = ""
 
     # Claude models per role: alias (haiku, sonnet, opus) or a full model ID
     research_scout_model: str = "haiku"
@@ -122,7 +126,7 @@ class Settings(BaseModel):
 
 
 STORED = tuple(name for name in Settings.model_fields if name != "data_dir")
-GENERATED_SECRETS = ("session_secret", "feed_token")
+GENERATED_SECRETS = ("session_secret", "feed_token", "vapid_private_key")
 
 
 class SettingsError(ValueError):
@@ -186,9 +190,15 @@ def load_settings(data_dir: Path | None = None, **defaults) -> Settings:
 
 
 def ensure_secrets(settings: Settings) -> None:
-    """Generate the session secret and feed token once and store them."""
-    missing = {key: secrets.token_urlsafe(32 if key == "feed_token" else 48)
-               for key in GENERATED_SECRETS if not getattr(settings, key)}
+    """Generate the session secret, feed token and push key once and store them."""
+    from app.push import new_private_key
+
+    def generate(key: str) -> str:
+        if key == "vapid_private_key":
+            return new_private_key()
+        return secrets.token_urlsafe(32 if key == "feed_token" else 48)
+
+    missing = {key: generate(key) for key in GENERATED_SECRETS if not getattr(settings, key)}
     if missing:
         save_settings(settings, missing)
 

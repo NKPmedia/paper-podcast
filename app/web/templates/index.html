@@ -6,82 +6,53 @@
 {% if check_problems %}
 <div class="flash error">Es gibt Probleme mit den Einstellungen: {{ check_problems | join(" ") }} <a href="/settings">Zu den Einstellungen</a></div>
 {% endif %}
+
+<div class="card app-hint" data-push-hint hidden>
+  <p><strong>🔔 Mitteilungen einschalten?</strong> Dann meldet sich die App, wenn Claude Rückfragen hat, eine Folge fertig ist oder etwas schiefgeht – auch wenn die App geschlossen ist.</p>
+  <div class="actions">
+    <button class="primary" data-push-enable>Einschalten</button>
+    <button data-push-hint-dismiss>Später</button>
+  </div>
+  <p class="hint" data-push-status></p>
+</div>
+<div class="card app-hint" data-install-hint hidden>
+  <p><strong>📲 Als App installieren?</strong> <span data-install-text>Dann startet {{ settings.podcast_name }} wie eine App vom Home-Bildschirm, im Vollbild und mit Mitteilungen.</span></p>
+  <div class="actions">
+    <button class="primary" data-install>Installieren</button>
+    <button data-install-dismiss>Später</button>
+  </div>
+</div>
+
+<div class="page-head">
+  <h1>Episoden</h1>
+  <a class="button primary" href="/new">＋ Neue Episode</a>
+</div>
+
+{% if active %}
 <section class="card">
-  <h1>Neue Episode</h1>
-  <form method="post" action="/episodes">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    {% if prefill.follows %}
-    <input type="hidden" name="follows" value="{{ prefill.follows }}">
-    <p class="hint">Folgeepisode zu <a href="/episodes/{{ prefill.follows }}">{{ prefill.follows_title }}</a> – sie knüpft daran an, statt die Grundlagen zu wiederholen.</p>
-    {% endif %}
-    <label>Thema oder Paper
-      <textarea name="topic" rows="3" required placeholder="z.B. „Das Mamba-Paper von Gu und Dao“ oder „Neue Entwicklungen bei Festkörperbatterien“">{{ prefill.topic }}</textarea>
-    </label>
-    <div class="row">
-      <label>Länge
-        <select name="length">{% for value, label in lengths.items() %}<option value="{{ value }}" {% if value == "mittel" %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
-      </label>
-      <label>Recherche-Tiefe
-        <select name="depth">{% for value, label in depths.items() %}<option value="{{ value }}" {% if value == "medium" %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
-      </label>
-      <label>Sprache
-        <select name="language">{% for value, label in languages.items() %}<option value="{{ value }}" {% if value == settings.default_language %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
-      </label>
-    </div>
-    <div class="row">
-      <label>Sprachausgabe
-        <select name="tts">
-          <option value="edge" {% if tts_default == "edge" %}selected{% endif %}>Edge{% if gemini_ready %} – Gemini springt bei Problemen ein{% else %} (kostenlos){% endif %}</option>
-          <option value="gemini" {% if tts_default == "gemini" %}selected{% endif %} {% if not gemini_ready %}disabled{% endif %}>Gemini{% if gemini_ready %} – Edge springt bei Problemen ein{% else %} (erst Gemini-Key unter Einstellungen → Stimmen eintragen){% endif %}</option>
-        </select>
-      </label>
-      <label>Quellen
-        <select name="source_filter">{% for value, label in source_filters.items() %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select>
-      </label>
-      <label>Vorwissen
-        <select name="audience">{% for value, label in audiences.items() %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select>
-      </label>
-      {% if all_series %}
-      <label>Reihe <span class="hint">optional – wird der nächste Teil</span>
-        <select name="series"><option value="">Keine Reihe</option>{% for s in all_series %}<option value="{{ s.id }}" {% if s.id == prefill.series %}selected{% endif %}>{{ s.title }} (Teil {{ s.episodes | length + 1 }})</option>{% endfor %}</select>
-      </label>
-      {% endif %}
-    </div>
-    <label class="check"><input type="checkbox" name="clarify" checked> Rückfragen erlauben – ist das Thema unklar, fragt Claude vor der Recherche nach (bis zu 10 Fragen mit Antwortvorschlägen)</label>
-    <label class="check"><input type="checkbox" name="handout"> Handout als PDF – mit Abbildungen und den Formeln, die im Gespräch nur in Worten erklärt werden</label>
-    <label>Zusätzliche Wünsche <span class="hint">optional</span>
-      <input name="extra" placeholder="z.B. Fokus auf praktische Anwendungen, oder: für Einsteiger erklären">
-    </label>
-    <details>
-      <summary>Erweitert: Prompt nur für diese Episode anpassen</summary>
-      <p class="hint">Text in einem Feld wird an den jeweiligen Prompt-Block angehängt – dauerhaft änderst du die Blöcke unter <a href="/prompts">Prompts</a>.</p>
-      {% for name in prompt_names %}
-      <label>{{ block_titles[name] }} <span class="hint">{{ blocks.get(name, "") }}</span>
-        <textarea name="block_{{ name }}" rows="2"></textarea>
-      </label>
-      {% endfor %}
-      <fieldset>
-        <legend>Zusätzliche Skills für diese Episode</legend>
-        {% for skill in skills.values() %}
-        {% set always = [] %}{% for stage, names in stage_config.items() %}{% if skill.name in names %}{% set _ = always.append(stage) %}{% endif %}{% endfor %}
-        <label class="check skill-option"><input type="checkbox" name="extra_skills" value="{{ skill.name }}" {% if always %}disabled{% endif %}>
-          <span><b>{{ skill.name }}</b>{% if always %} <span class="hint">(ist ohnehin aktiv)</span>{% endif %}<br><span class="hint">{{ skill.description }}</span></span></label>
-        {% endfor %}
-      </fieldset>
-    </details>
-    <button class="primary">Episode erstellen</button>
-  </form>
+  <h2>In Arbeit</h2>
+  <ul class="jobs" data-poll="/jobs.json">
+    {% for job in active %}
+    <li data-job-id="{{ job.id }}">
+      <a href="/episodes/{{ job.id }}" class="job-title">{{ job.display_title }}</a>
+      <span class="badge {{ job.status }}" data-field="status">{{ status_labels[job.status] }}{% if job.status == "running" and job.stage %} · {{ stage_labels.get(job.stage, job.stage) }}{% endif %}</span>
+      {% if job.status == "waiting" %}<a class="job-note" href="/episodes/{{ job.id }}">❓ Claude hat Rückfragen – jetzt beantworten</a>{% elif job.message and job.status == "running" %}<span class="job-note muted" data-field="message">{{ job.message }}</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
 </section>
+{% endif %}
 
 <section class="card">
-  <h2>Episoden</h2>
-  {% if not jobs %}<p class="muted">Noch keine Episoden. Gib oben ein Thema ein – die erste Episode dauert je nach Länge und Recherche-Tiefe etwa 10 bis 40 Minuten.</p>{% endif %}
+  <h2>Alle Episoden</h2>
+  {% if not jobs %}<p class="muted">Noch keine Episoden. Tippe auf <a href="/new">Neue Episode</a> – die erste dauert je nach Länge und Recherche-Tiefe etwa 10 bis 40 Minuten.</p>{% endif %}
   <ul class="jobs" data-poll="/jobs.json">
     {% for job in jobs %}
     <li data-job-id="{{ job.id }}">
       <a href="/episodes/{{ job.id }}" class="job-title">{{ job.display_title }}</a>
       <span class="meta">{{ job.created_at | time }}{% if job.duration_s %} · {{ job.duration_s | duration }} min{% endif %}{% if job.id in parts %} · {{ parts[job.id][0].title }}, Teil {{ parts[job.id][1] }}{% endif %}</span>
       <span class="badge {{ job.status }}" data-field="status">{{ status_labels[job.status] }}{% if job.status == "running" and job.stage %} · {{ stage_labels.get(job.stage, job.stage) }}{% endif %}</span>
+      <span class="offline-mark" data-offline-mark="{{ job.id }}" hidden title="Offline gespeichert">📥</span>
     </li>
     {% endfor %}
   </ul>

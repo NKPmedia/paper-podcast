@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Mehr · {{ settings.podcast_name }}{% endblock %}
+{% block content %}
+<section class="card" id="mitteilungen">
+  <h1>Mitteilungen</h1>
+  <p>Die App meldet sich bei <b>Rückfragen</b> von Claude, wenn eine <b>Folge fertig</b> ist, wenn eine <b>Reihe geplant</b> ist und bei <b>Fehlern</b>. Ein Tipp auf die Mitteilung öffnet die passende Seite. Das gilt für jedes Gerät, auf dem du sie hier einschaltest.</p>
+  <div class="push-panel" data-push-panel>
+    <p class="check-status" data-push-status><span class="check-dot pending" aria-hidden="true"></span> <span data-push-text>Wird geprüft …</span></p>
+    <div class="actions">
+      <button class="primary" data-push-enable hidden>Auf diesem Gerät einschalten</button>
+      <button data-push-test hidden>Test-Mitteilung senden</button>
+      <button data-push-disable hidden>Auf diesem Gerät ausschalten</button>
+    </div>
+  </div>
+  <details>
+    <summary>Hilfe: Mitteilungen kommen nicht an</summary>
+    <ul class="hint">
+      <li><b>iPhone/iPad:</b> Mitteilungen gibt es nur in der installierten App (ab iOS 16.4): in Safari <b>Teilen → Zum Home-Bildschirm</b>, die App vom Home-Bildschirm öffnen und hier einschalten.</li>
+      <li><b>Android:</b> Chrome, Edge, Firefox oder Samsung Internet. Hast du Mitteilungen einmal abgelehnt, erlaubst du sie in den Website-Einstellungen des Browsers (Schloss-Symbol neben der Adresse) bzw. in den App-Infos.</li>
+      <li>Die Seite muss über <b>https://</b> erreichbar sein (dein Reverse-Proxy). Über http funktionieren weder Mitteilungen noch die Installation.</li>
+      <li>Der Server muss ins Internet kommen: Mitteilungen laufen über den Push-Dienst des Browsers (Google, Apple oder Mozilla) – verschlüsselt, ohne Konto.</li>
+    </ul>
+  </details>
+  {% if devices %}
+  <h2>Angemeldete Geräte</h2>
+  <ul class="list devices">
+    {% for d in devices %}
+    <li data-device="{{ d.endpoint }}"><strong>{{ d.device }}</strong> <span class="hint">seit {{ d.created_at | time }}</span> <span class="badge done" data-this-device hidden>dieses Gerät</span>
+      <form method="post" action="/push/devices/{{ d.id }}/delete" class="inline" data-confirm="{{ d.device }} abmelden? Es bekommt dann keine Mitteilungen mehr."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="link">abmelden</button></form></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="card" id="app">
+  <h2>App installieren</h2>
+  <p data-installed hidden>✓ Du nutzt gerade die installierte App.</p>
+  <div data-install-box>
+    <p>Installiert startet {{ settings.podcast_name }} vom Home-Bildschirm im Vollbild, ohne Browserleiste, und kann Mitteilungen schicken.</p>
+    <div class="actions"><button class="primary" data-install hidden>Jetzt installieren</button></div>
+    <p class="hint" data-install-ios hidden><b>iPhone/iPad:</b> in Safari auf <b>Teilen</b> <span aria-hidden="true">⎋</span> tippen, dann <b>Zum Home-Bildschirm</b>.</p>
+    <p class="hint" data-install-other>Im Browsermenü „App installieren“ bzw. „Zum Startbildschirm hinzufügen“ wählen. Auf dem iPhone: Safari → Teilen → Zum Home-Bildschirm.</p>
+  </div>
+  <p class="hint">Gespeicherte Folgen hörst du auch offline: auf der Folge „📥 Offline speichern“ tippen.{% if telegram_enabled %} Telegram bleibt zusätzlich aktiv und lässt sich unter <a href="/settings#telegram">Einstellungen → Telegram</a> abschalten.{% endif %}</p>
+</section>
+
+<section class="card">
+  <h2>Mehr</h2>
+  <ul class="menu">
+    <li><a href="/settings">⚙️ Einstellungen <span class="hint">Podcast, Claude, Stimmen, Audio, Zugang, Passwort</span></a></li>
+    <li><a href="/connections">🔗 Verbindungen <span class="hint">Podcast-Feed, Intro, Outro und Cover</span></a></li>
+    <li><a href="/prompts">📝 Prompts <span class="hint">Was Claude als Vorgaben bekommt</span></a></li>
+    <li><a href="/skills">🧩 Skills <span class="hint">Zusatzwissen für Recherche, Skript und Handout</span></a></li>
+  </ul>
+  <form method="post" action="/logout" data-logout data-confirm="Abmelden? Offline gespeicherte Folgen werden auf diesem Gerät gelöscht.">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="danger">Abmelden</button>
+  </form>
+</section>
+{% endblock %}

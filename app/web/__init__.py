@@ -43,7 +43,8 @@ from app.pipeline import STAGE_ARTIFACTS, prompt_context, slugify, stages_for
 from app.prompts import BLOCK_DESCRIPTIONS, BLOCK_TITLES, PromptStore
 from app.skills import STAGES as SKILL_STAGES
 from app.skills import MAX_ZIP_BYTES, SkillError, SkillStore
-from app.web import series_graph, settings_ui
+from app.push import PushError, PushNotifier, PushService
+from app.web import pwa, series_graph, settings_ui
 from app.web.connectors import base_url, register_feed
 
 log = logging.getLogger(__name__)
@@ -133,6 +134,7 @@ def create_app(
     context_factory: ContextFactory | None = None,
     start_worker: bool = True,
     key_checker: KeyChecker | None = None,
+    push_service: PushService | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -146,6 +148,8 @@ def create_app(
     throttle = LoginThrottle()
     feed_token = settings.feed_token
     checker = key_checker or KeyChecker(settings)
+    push = push_service or PushService(settings)
+    worker.listeners.append(PushNotifier(push, service, series_store))
 
     tz = ZoneInfo(settings.timezone)
 
@@ -197,11 +201,12 @@ def create_app(
     app.state.service = service
     app.state.worker = worker
     app.state.setup_code = setup_code
+    app.state.push = push
     app.add_middleware(
         SessionMiddleware,
         secret_key=settings.session_secret,
         session_cookie="paper_podcast",
-        max_age=30 * 24 * 3600,
+        max_age=180 * 24 * 3600,  # the installed app should not ask for the password every month
         same_site="lax",
         https_only=False,  # the Secure flag is set per request by SecureCookieMiddleware
     )
@@ -210,7 +215,8 @@ def create_app(
     @app.middleware("http")
     async def first_run(request: Request, call_next):
         if not settings.web_password_hash and not (
-            request.url.path.startswith(("/setup", "/static", "/healthz"))
+            request.url.path.startswith(("/setup", "/static", "/healthz", "/sw.js", "/manifest.webmanifest", "/icons/",
+                                         "/offline"))
         ):
             return RedirectResponse("/setup", status_code=303)
         return await call_next(request)
@@ -258,7 +264,8 @@ def create_app(
     def render(request: Request, template: str, status_code: int = 200, **context) -> Response:
         messages = request.session.pop("flash", [])
         return templates.TemplateResponse(
-            request, template, {"csrf": csrf_token(request), "messages": messages, **context},
+            request, template, {"csrf": csrf_token(request), "messages": messages, "push_key": push.public_key,
+                                **context},
             status_code=status_code,
         )
 
@@ -267,9 +274,10 @@ def create_app(
 
     @app.exception_handler(NeedsLogin)
     async def _needs_login(request: Request, exc: NeedsLogin):
-        if request.url.path.endswith(".json"):
+        if request.url.path.endswith(".json") or request.url.path.startswith("/push/"):
             return JSONResponse({"error": "login required"}, status_code=401)
-        return redirect(f"/login?next={quote(request.url.path)}")
+        target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        return redirect(f"/login?next={quote(target)}")
 
     @app.exception_handler(BadCsrf)
     async def _bad_csrf(request: Request, exc: BadCsrf):
@@ -448,22 +456,137 @@ def create_app(
     @app.get("/")
     async def index(request: Request, topic: str = "", follows: str = "", series: str = ""):
         require_user(request)
-        parent = library.episode(settings.episodes_dir, follows)
+        if topic or follows or series:  # old links to the form on the start page
+            query = "&".join(f"{k}={quote(v)}" for k, v in (("topic", topic), ("follows", follows), ("series", series))
+                             if v)
+            return redirect(f"/new?{query}")
+        jobs = store.list(100)
         return render(
             request, "index.html",
+            parts=series_store.parts_by_episode(), jobs=jobs,
+            active=[j for j in jobs if j.active or j.status == "waiting"],
+            claude_ok=claude_auth_configured(),
+            check_problems=[c["message"] for c in checker.cached().values() if c["state"] == "error"],
+        )
+
+    @app.get("/new")
+    async def new_episode(request: Request, topic: str = "", follows: str = "", series: str = ""):
+        require_user(request)
+        parent = library.episode(settings.episodes_dir, follows)
+        return render(
+            request, "new.html",
             prefill={"topic": topic[:2000], "follows": follows if parent else "",
                      "follows_title": (parent or {}).get("title", ""), "series": series},
-            audiences=AUDIENCE_LABELS, all_series=series_store.all(), parts=series_store.parts_by_episode(),
+            audiences=AUDIENCE_LABELS, all_series=series_store.all(),
             tts_default=resolve_tts(settings), gemini_ready=bool(settings.gemini_api_key),
             source_filters=SOURCE_FILTER_LABELS,
-            jobs=store.list(100),
             lengths=LENGTH_LABELS, depths=DEPTH_OPTIONS, languages=LANGUAGE_LABELS,
             blocks=BLOCK_DESCRIPTIONS, block_titles=BLOCK_TITLES,
             prompt_names=[n for n in BLOCK_TITLES if n in prompts.names()],
             skills=skills.all(), stage_config=skills.stage_config(),
             claude_ok=claude_auth_configured(),
-            check_problems=[c["message"] for c in checker.cached().values() if c["state"] == "error"],
         )
+
+    @app.get("/share")
+    async def share(request: Request, title: str = "", text: str = "", url: str = ""):
+        """Share target of the installed app: a link or text shared from another app becomes a new episode."""
+        require_user(request)
+        topic = pwa.share_topic(title, text, url)
+        return redirect(f"/new?topic={quote(topic)}" if topic else "/new")
+
+    @app.get("/more")
+    async def more(request: Request):
+        require_user(request)
+        return render(request, "more.html", devices=push.subscriptions.all(),
+                      telegram_enabled=bool(settings.telegram_bot_token))
+
+    # --- installable app: manifest, service worker, icons, offline page ------------
+
+    def cover_path() -> Path:
+        return settings.assets_dir / ASSET_FILES["cover"]
+
+    @app.get("/manifest.webmanifest")
+    async def web_manifest():
+        return JSONResponse(pwa.manifest(settings, cover_path()), media_type="application/manifest+json",
+                            headers={"Cache-Control": "no-cache"})
+
+    @app.get("/sw.js")
+    async def service_worker():
+        return Response(pwa.service_worker(WEB_DIR / "static"), media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+
+    @app.get("/icons/{name}.png")
+    async def icon(name: str):
+        if name not in pwa.ICONS:
+            return Response("Nicht gefunden", status_code=404)
+        png = await asyncio.to_thread(pwa.icon_png, name, cover_path())
+        return Response(png, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.get("/offline")
+    async def offline(request: Request):
+        return templates.TemplateResponse(request, "offline.html", {"csrf": "", "messages": [], "push_key": ""})
+
+    # --- push notifications ----------------------------------------------------------
+
+    async def push_request(request: Request) -> dict:
+        require_user(request)
+        token = request.headers.get("x-csrf-token", "")
+        if not token or not secrets.compare_digest(token, request.session.get("csrf", "")):
+            raise PushError("Die Sitzung ist abgelaufen. Bitte die Seite neu laden.")
+        try:
+            data = await request.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            raise PushError("Ungültige Anfrage.")
+        return data
+
+    def push_error(exc: Exception) -> JSONResponse:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/push/subscribe")
+    async def push_subscribe(request: Request):
+        try:
+            data = await push_request(request)
+            entry = push.subscriptions.add(data.get("subscription") or {}, str(data.get("device", "")))
+        except PushError as exc:
+            return push_error(exc)
+        return {"ok": True, "id": entry["id"]}
+
+    @app.post("/push/unsubscribe")
+    async def push_unsubscribe(request: Request):
+        try:
+            data = await push_request(request)
+        except PushError as exc:
+            return push_error(exc)
+        return {"ok": True, "removed": push.subscriptions.remove(str(data.get("endpoint", "")))}
+
+    @app.post("/push/test")
+    async def push_test(request: Request):
+        try:
+            data = await push_request(request)
+        except PushError as exc:
+            return push_error(exc)
+        target = push.subscriptions.get(str(data.get("endpoint", "")))
+        if target is None:
+            return push_error(PushError("Dieses Gerät ist nicht angemeldet. Bitte Mitteilungen neu einschalten."))
+        result = await push.send({"title": f"🔔 {settings.podcast_name}", "url": "/more", "tag": "test",
+                                  "body": "So sehen Mitteilungen aus: bei Rückfragen, fertigen Folgen und Fehlern."},
+                                 only=[target])
+        if not result["sent"]:
+            return push_error(PushError(
+                "Der Push-Dienst hat die Mitteilung nicht angenommen" + (
+                    " und das Abo gelöscht. Bitte Mitteilungen neu einschalten." if result["removed"]
+                    else ". Prüfe, ob der Server ins Internet kommt, und versuch es noch einmal.")))
+        return {"ok": True}
+
+    @app.post("/push/devices/{device_id}/delete")
+    async def push_device_delete(request: Request, device_id: str, csrf: str = Form("")):
+        require_user(request)
+        check_csrf(request, csrf)
+        if push.subscriptions.remove(device_id):
+            flash(request, "Gerät abgemeldet – es bekommt keine Mitteilungen mehr.")
+        return redirect("/more#mitteilungen")
 
     @app.get("/jobs.json")
     async def jobs_json(request: Request):
@@ -478,7 +601,7 @@ def create_app(
         topic = str(form.get("topic", "")).strip()
         if not topic:
             flash(request, "Bitte ein Thema angeben.", "error")
-            return redirect("/")
+            return redirect("/new")
         block_overrides = {
             name: str(form.get(f"block_{name}", "")).strip()
             for name in prompts.names()
@@ -509,7 +632,7 @@ def create_app(
             flash(request, "Konnte die Episode nicht anlegen: Ein Prompt-Zusatz (unter „Erweitert“) oder ein "
                   f"gespeicherter Prompt-Block enthält ungültige Vorlagen-Syntax mit {{{{ … }}}} oder {{% … %}}: {exc}. "
                   "Geschweifte Klammern als Text bitte vermeiden oder unter Prompts korrigieren.", "error")
-            return redirect("/")
+            return redirect("/new")
         except (ValueError, KeyError) as exc:
             text = str(exc).strip("'\"")
             if isinstance(exc, ValidationError) or "is not a valid" in text:
@@ -518,7 +641,7 @@ def create_app(
             elif text.startswith("Unknown prompt block"):
                 text = "Ein Prompt-Zusatz gehört zu einem Block, den es nicht mehr gibt. Bitte die Seite neu laden."
             flash(request, f"Konnte die Episode nicht anlegen: {text}", "error")
-            return redirect("/")
+            return redirect("/new")
         waiting = sum(1 for j in store.list(200, kind=None) if j.active and j.id != job.id)
         flash(request, f"Episode angelegt – {waiting} Job(s) sind vor ihr in der Warteschlange." if waiting
               else "Episode angelegt – sie startet jetzt.")

@@ -5,7 +5,8 @@ two-person podcast (chosen per episode): Claude Code researches the topic on the
 between a curious host and an expert, and a free online TTS speaks it.
 
 See [PLAN.md](PLAN.md) for the full design. The core pipeline, the handout, the
-password-protected web UI, the Telegram bot and the podcast feed are implemented.
+password-protected web UI (installable on the phone as an app, with push notifications),
+the optional Telegram bot and the podcast feed are implemented.
 
 ## Prebuilt image (GitHub Actions)
 
@@ -115,8 +116,10 @@ finished audio as `episode.mp3`.
 
 | Page | What you can do |
 |---|---|
-| Episodes | Start an episode: topic, length, research depth, language (German or English), extra wishes, and optional additions to prompt blocks or extra skills for this episode only. See the list with live status. |
+| Episodes (start page) | The list of all episodes with live status, plus what is running right now. |
+| New episode (`/new`) | Start an episode: topic, length, research depth, language (German or English), extra wishes, and optional additions to prompt blocks or extra skills for this episode only. |
 | Episode | See live progress per stage, the research plan and how each paper was read. Play the episode with a chapter list and download the MP3. Read the script, research notes and sources. See the **Claude usage** (total tokens: input, output, cache reads and writes, plus the API-equivalent cost, and every call with model, turns and tokens) and the **process log** ("Ablauf": every stage, Claude call, download, retry and error with timestamps). See the research details: candidates, selection and which full texts were downloaded. Cancel, resume after an error, re-generate from a stage, or delete. |
+| More (`/more`) | Turn push notifications on or off, see and remove registered devices, install the app, and reach prompts, skills, connections and settings. |
 | Prompts | Edit the prompt blocks with preview and syntax check, and reset them to the default. |
 | Skills | Choose which skills each stage uses. View the bundled skills; editing one creates your own copy, which you can reset later. Create new skills or import a `.zip`. |
 
@@ -130,10 +133,54 @@ finished audio as `episode.mp3`.
 - All forms carry CSRF tokens.
 - Session cookies are `SameSite=Lax`.
 - Research notes are rendered without raw HTML.
+- Sessions last 180 days so the installed app stays logged in; logging out ends it.
+- Push endpoints must be `https`; payloads are end-to-end encrypted (RFC 8291) and
+  only contain the title, a short summary and a link. Dead subscriptions (404/410)
+  are removed automatically.
 - Telegram: only chats listed in `TELEGRAM_ALLOWED_CHAT_IDS` are served. The bot
   token is removed from Claude's environment like every other secret.
 
+## Phone app (PWA)
+
+The web UI is an installable web app and the main way to use Paper Podcast. On a
+phone it shows a tab bar at the bottom (Episoden · Neu · Reihen · Mehr).
+
+**Requirements:**
+- The server must be reached over **HTTPS** (e.g. behind a reverse proxy or a
+  tunnel). Browsers only install apps and send notifications on secure origins;
+  `http://localhost` works for testing on the computer itself.
+- Set `PUBLIC_BASE_URL` to that HTTPS address.
+- The server needs outbound access to the browsers' push services
+  (`fcm.googleapis.com`, `*.push.apple.com`, `updates.push.services.mozilla.com` …).
+
+**Install:**
+- *Android (Chrome, Edge, Samsung Internet):* open the address, log in and tap
+  **Installieren** on the start page, or use the browser menu → *App installieren*.
+- *iPhone / iPad (Safari):* Share button → *Zum Home-Bildschirm*. Push
+  notifications on iOS need iOS 16.4 or newer and only work in the installed app.
+
+**Notifications:** Under **Mehr → Mitteilungen** each device can turn them on.
+You get one when Claude has questions about an episode, when an episode is
+finished, when a job fails, and when a series plan is ready. Tapping it opens the
+matching page. The VAPID key is generated once on first start and stored with the
+other secrets in the database; changing it invalidates all device subscriptions.
+
+**Player:** skip −15 s / +30 s, chapter jumps, playback speed, the last position
+is remembered per episode, and lock-screen controls (Media Session). An episode
+can be **saved offline** on the device; the start page, episode pages and saved
+audio keep working without a connection.
+
+**Sharing:** On Android the installed app appears in the share menu. Sharing a
+link or text (e.g. a paper from the browser) opens a new episode with that as the
+topic. Logging out deletes the cached pages and offline episodes on that device.
+
+**Icons:** generated from the podcast cover if one is uploaded, otherwise a
+default microphone icon.
+
 ## Telegram bot
+
+The bot is optional; it can do everything the web app can do to generate
+episodes, but the web app is the main channel.
 
 **Setup:**
 1. Create a bot with [@BotFather](https://t.me/BotFather) and put its token into
