@@ -223,15 +223,40 @@ def build_sdk_tools(specs: list[ToolSpec]) -> list:
     return [wrap(spec) for spec in specs]
 
 
+_slots: dict[tuple[int, int], asyncio.Semaphore] = {}
+
+
+def _shared_slots(limit: int) -> asyncio.Semaphore:
+    """One semaphore per event loop and limit, shared by every runner with that limit.
+
+    The worker runs two lanes at once (episodes and plans; quick expansions), each spawning Claude Code
+    processes of ~300–500 MB. The setting ``claude_max_parallel`` caps them all together, not per job.
+    """
+    key = (id(asyncio.get_running_loop()), limit)
+    if key not in _slots:
+        _slots[key] = asyncio.Semaphore(limit)
+    return _slots[key]
+
+
 class AgentSDKRunner:
     # Pauses before retrying a transient failure (rate limit, overload, network, crash).
     RETRY_DELAYS = (30, 90)
+
+    def __init__(self, max_parallel: int | None = None):
+        # At most this many calls run at once across all runners with the same limit (None: no limit).
+        self.max_parallel = max(1, max_parallel) if max_parallel else None
+
+    async def _run_limited(self, call: ClaudeCall) -> ClaudeResult:
+        if self.max_parallel is None:
+            return await self._run_once(call)
+        async with _shared_slots(self.max_parallel):  # held while Claude Code runs, not during retry pauses
+            return await self._run_once(call)
 
     async def run(self, call: ClaudeCall) -> ClaudeResult:
         notes = []
         for attempt in range(len(self.RETRY_DELAYS) + 1):
             try:
-                return await self._run_once(call)
+                return await self._run_limited(call)
             except ClaudeError as exc:
                 if not (exc.transient and call.retry) or attempt == len(self.RETRY_DELAYS):
                     if notes:

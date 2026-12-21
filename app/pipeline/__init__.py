@@ -163,7 +163,7 @@ def load_context(
         prompt_context=data["context"],
         settings=settings,
         skills=SkillStore(settings.skills_dir, settings.data_dir / "skills.json"),
-        claude=claude or AgentSDKRunner(),
+        claude=claude or AgentSDKRunner(max_parallel=settings.claude_max_parallel),
         tts=tts or make_tts(settings, request.options.language.value, request.options.tts),
         graph=graph,
     )
