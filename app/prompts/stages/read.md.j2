@@ -35,7 +35,14 @@ The listener wants only **top work**: papers at a top venue of the field (main t
 
 This research maps a whole field. **Recent review articles and surveys (since {{ review_since }}) come first**: they give the structure, the main lines of work and the open problems. Then the seminal papers of each line, then the newest state of the art. If no recent review exists, say so and rely on the most cited recent work instead.
 {% endif %}
-# Sources to read
+{% if graph.parents %}
+# Earlier episodes this one builds on
+
+{% for p in graph.parents %}- "{{ p.title }}"{% if p.mini %}: {{ p.mini }}{% endif %}{% if p.research %} (notes: `{{ p.research }}`){% endif %}
+{% endfor %}
+Their notes and papers are in the working directory; the research plan already accounts for them. Do not write the same ground into the new notes again: refer to what they established in a sentence and spend your reading on what is new. You can look further around the knowledge graph with the read-only tools `graph_search`, `graph_node`, `graph_neighbors`, `graph_research` and `list_tags`.
+
+{% endif %}# Sources to read
 
 The server split every downloaded paper into its main text (one file) and its appendix (a separate file, if any), removed the reference lists, measured the main texts and set the reading depth so that everything fits into your context. The goal is always the complete main text; anything you do not get is stated under "Coverage" and at the top of the file.
 

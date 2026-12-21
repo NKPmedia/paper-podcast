@@ -30,28 +30,27 @@ from app.checks import KeyChecker
 from app.config import Settings, ensure_secrets, get_settings
 from app.errors import split_error
 from app.db import JobStore
+from app.graph import EDGE_LABELS, STRUCTURAL, GraphError, GraphStore, wipe_legacy_data
 from app.jobs import ContextFactory, JobError, JobService, Worker
 from app.episode_log import call_tokens, fmt_tokens, read_log, timeline, token_totals
-from app.models import MAX_PLANNED, MIN_PLANNED, Audience, SourceFilter, EpisodeOptions, EpisodeRequest, Language, Length, ResearchDepth
-from app.series import SeriesError, SeriesStore
+from app.models import Audience, SourceFilter, EpisodeOptions, EpisodeRequest, Language, Length, ResearchDepth
 from app.tts import TTS_LABELS, resolve_tts
 from app.pipeline import clarify
 from app.pipeline.research import PROFILES, depth_hint
 from app import library
-from app.pipeline import PLAN_STAGE_NAMES
 from app.pipeline import STAGE_ARTIFACTS, prompt_context, slugify, stages_for
 from app.prompts import BLOCK_DESCRIPTIONS, BLOCK_TITLES, PromptStore
 from app.skills import STAGES as SKILL_STAGES
 from app.skills import MAX_ZIP_BYTES, SkillError, SkillStore
 from app.push import PushError, PushNotifier, PushService
-from app.web import pwa, series_graph, settings_ui
+from app.web import pwa, settings_ui
 from app.web.connectors import base_url, register_feed
 
 log = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).resolve().parent
 STAGE_LABELS = {"research": "Recherche", "script": "Skript", "handout": "Handout", "tts": "Sprachausgabe", "audio": "Audio",
-                "memory": "Verknüpfung", "series_plan": "Reihenplanung"}
+                "memory": "Verknüpfung"}
 STATUS_LABELS = {
     "queued": "Wartet",
     "running": "Läuft",
@@ -142,14 +141,15 @@ def create_app(
     store = JobStore(settings.db_path)
     prompts = PromptStore(settings.prompts_dir)
     skills = SkillStore(settings.skills_dir, settings.data_dir / "skills.json")
-    series_store = SeriesStore(settings.series_path, settings.episodes_dir)
-    service = JobService(settings, store, prompts)
+    graph = GraphStore(settings.db_path)
+    wipe_legacy_data(settings, store)  # once, on the first start after the graph update; before the worker runs
+    service = JobService(settings, store, prompts, graph)
     worker = Worker(service, context_factory)
     throttle = LoginThrottle()
     feed_token = settings.feed_token
     checker = key_checker or KeyChecker(settings)
     push = push_service or PushService(settings)
-    worker.listeners.append(PushNotifier(push, service, series_store))
+    worker.listeners.append(PushNotifier(push, service))
 
     tz = ZoneInfo(settings.timezone)
 
@@ -416,30 +416,31 @@ def create_app(
         }
 
     @app.get("/")
-    async def index(request: Request, topic: str = "", follows: str = "", series: str = ""):
+    async def index(request: Request, topic: str = "", parent: str = "", kind: str = ""):
         require_user(request)
-        if topic or follows or series:  # old links to the form on the start page
-            query = "&".join(f"{k}={quote(v)}" for k, v in (("topic", topic), ("follows", follows), ("series", series))
+        if topic or parent:  # old links to the form on the start page
+            query = "&".join(f"{k}={quote(v)}" for k, v in (("topic", topic), ("parent", parent), ("kind", kind))
                              if v)
             return redirect(f"/new?{query}")
         jobs = store.list(100)
         return render(
             request, "index.html",
-            parts=series_store.parts_by_episode(), jobs=jobs,
+            tags={n["job_id"]: n["tags"] for n in graph.nodes() if n["job_id"]}, jobs=jobs,
             active=[j for j in jobs if j.active or j.status == "waiting"],
             claude_ok=claude_auth_configured(),
             check_problems=[c["message"] for c in checker.cached().values() if c["state"] == "error"],
         )
 
     @app.get("/new")
-    async def new_episode(request: Request, topic: str = "", follows: str = "", series: str = ""):
+    async def new_episode(request: Request, topic: str = "", parent: str = "", kind: str = ""):
         require_user(request)
-        parent = library.episode(settings.episodes_dir, follows)
+        parent_node = graph.get(parent) if parent else None
         return render(
             request, "new.html",
-            prefill={"topic": topic[:2000], "follows": follows if parent else "",
-                     "follows_title": (parent or {}).get("title", ""), "series": series},
-            audiences=AUDIENCE_LABELS, all_series=series_store.all(),
+            prefill={"topic": topic[:2000], "parent": parent_node["id"] if parent_node else "",
+                     "parent_title": (parent_node or {}).get("title", ""),
+                     "kind": kind if kind in STRUCTURAL else "builds_on"},
+            audiences=AUDIENCE_LABELS,
             tts_default=resolve_tts(settings), gemini_ready=bool(settings.gemini_api_key),
             source_filters=SOURCE_FILTER_LABELS,
             lengths=LENGTH_LABELS, depths=DEPTH_OPTIONS, languages=LANGUAGE_LABELS,
@@ -578,17 +579,14 @@ def create_app(
                 extra_instructions=str(form.get("extra", "")).strip(),
                 block_overrides=block_overrides,
                 extra_skills=[str(s) for s in form.getlist("extra_skills")],
-                follows=follows_id(str(form.get("follows", ""))),
                 audience=Audience(form.get("audience", "regular")),
                 tts=str(form.get("tts", "")),
                 source_filter=SourceFilter(form.get("source_filter", "all")),
             )
-            series_id = str(form.get("series", ""))
-            if series_id and not series_store.get(series_id):
-                raise ValueError("Die gewählte Reihe gibt es nicht mehr.")
-            job = service.submit(EpisodeRequest(topic=topic, options=options), origin="web")
-            if series_id:  # before the next await, so the worker sees it from the start
-                series_store.add_episode(series_id, job.id)
+            parent = str(form.get("parent", "")).strip()
+            kind = str(form.get("kind", "builds_on"))
+            job = service.submit(EpisodeRequest(topic=topic, options=options), origin="web",
+                                 parents=[(parent, kind)] if parent else [])
         except (TemplateSyntaxError, UndefinedError) as exc:
             flash(request, "Konnte die Episode nicht anlegen: Ein Prompt-Zusatz (unter „Erweitert“) oder ein "
                   f"gespeicherter Prompt-Block enthält ungültige Vorlagen-Syntax mit {{{{ … }}}} oder {{% … %}}: {exc}. "
@@ -608,10 +606,6 @@ def create_app(
               else "Episode angelegt – sie startet jetzt.")
         return redirect(f"/episodes/{job.id}")
 
-    def follows_id(job_id: str) -> str:
-        """Keep a follow-up link only to an existing, finished episode."""
-        return job_id if library.episode(settings.episodes_dir, job_id) else ""
-
     def load_job(job_id: str):
         job = store.get(job_id)
         if job is None:
@@ -628,8 +622,7 @@ def create_app(
         if job is None:
             return render(request, "error.html", 404, message="Episode nicht gefunden.")
         request_data = _read_json(job_dir / "request.json", {})
-        job_stages = (PLAN_STAGE_NAMES if job.kind == "series_plan"
-                      else stages_for(request_data.get("request", {}).get("options", {}).get("handout", False)))
+        job_stages = stages_for(request_data.get("request", {}).get("options", {}).get("handout", False))
         research_md = job_dir / "research.md"
         log_entries = read_log(job_dir)
         return render(
@@ -659,16 +652,14 @@ def create_app(
             names={"host": settings.host_name, "expert": settings.expert_name},
             stage_names=job_stages,
             memory=library.load_memory(job_dir),
-            links=library.links(settings.episodes_dir, job_id),
+            node=(node := graph.by_job(job_id)),
+            graph_parents=graph.parents(node["id"]) if node else [],
+            graph_children=graph.children(node["id"]) if node else [],
+            edge_labels=EDGE_LABELS,
             audiences=AUDIENCE_LABELS,
             tts_used=(_read_json(job_dir / "episode.json") or {}).get("tts", ""),
             tts_planned=resolve_tts(settings, request_data.get("request", {}).get("options", {}).get("tts", "")),
             tts_labels=TTS_LABELS, source_filters=SOURCE_FILTER_LABELS,
-            planned_series=next((s for s in series_store.all() if (s.get("plan") or {}).get("job") == job_id), None)
-            if job.kind == "series_plan" else None,
-            series=(in_series := series_store.of_episode(job_id)),
-            series_parts=[(i, store.get(i)) for i in in_series[0]["episodes"]] if in_series else [],
-            all_series=series_store.all(),
         )
 
     @app.get("/episodes/{job_id}/status.json")
@@ -754,190 +745,23 @@ def create_app(
         parent = service.request(job_id).options
         options = EpisodeOptions(
             length=parent.length, research_depth=parent.research_depth, handout=parent.handout,
-            language=parent.language, clarify=parent.clarify, follows=follows_id(job_id), audience=parent.audience,
+            language=parent.language, clarify=parent.clarify, audience=parent.audience,
             tts=parent.tts, source_filter=parent.source_filter,
         )
-        new_job = service.submit(EpisodeRequest(topic=suggestions[index]["topic"], options=options), origin="web")
-        if in_series := series_store.of_episode(job_id):  # a follow-up of a series part continues the series
-            series_store.add_episode(in_series[0]["id"], new_job.id)
+        node = graph.by_job(job_id)
+        try:
+            new_job = service.submit(EpisodeRequest(topic=suggestions[index]["topic"], options=options), origin="web",
+                                     parents=[(node["id"], "builds_on")] if node else [])
+        except GraphError as exc:
+            flash(request, f"Konnte die Folgeepisode nicht anlegen: {exc}", "error")
+            return redirect(f"/episodes/{job_id}")
         flash(request, f"Folgeepisode „{suggestions[index]['title']}“ angelegt.")
         return redirect(f"/episodes/{new_job.id}")
-
-    @app.post("/episodes/{job_id}/series")
-    async def episode_series(request: Request, job_id: str):
-        """Add the episode to a series (existing or new), or take it out of its series."""
-        require_user(request)
-        form = await request.form()
-        check_csrf(request, form.get("csrf", ""))
-        if store.get(job_id) is None:
-            return redirect("/")
-        try:
-            if form.get("action") == "remove":
-                series_store.remove_episode(job_id)
-                flash(request, "Die Folge gehört jetzt zu keiner Reihe mehr.")
-            elif form.get("action") in ("up", "down"):
-                found = series_store.of_episode(job_id)
-                if found:
-                    series_store.move(found[0]["id"], job_id, -1 if form.get("action") == "up" else 1)
-            elif str(form.get("series", "")) == "new":
-                series_store.create(str(form.get("title", "")), str(form.get("arc", "")), [job_id])
-                flash(request, "Reihe angelegt. Folgeepisoden dieser Folge setzen die Reihe fort.")
-            else:
-                series_store.add_episode(str(form.get("series", "")), job_id)
-                flash(request, "Folge zur Reihe hinzugefügt.")
-        except SeriesError as exc:
-            flash(request, str(exc), "error")
-        target = str(form.get("next", ""))
-        return redirect(target if target.startswith("/") and not target.startswith("//") else f"/episodes/{job_id}")
-
-    @app.get("/series")
-    async def series_page(request: Request):
-        require_user(request)
-        all_series = series_store.all()
-        jobs = {j.id: j for j in store.list(1000, kind=None)}
-        return render(request, "series.html", all_series=all_series, jobs=jobs,
-                      graphs={s["id"]: series_graph.render(s, jobs) for s in all_series},
-                      lengths=LENGTH_LABELS, languages=LANGUAGE_LABELS, audiences=AUDIENCE_LABELS,
-                      tts_default=resolve_tts(settings), gemini_ready=bool(settings.gemini_api_key),
-                      min_parts=MIN_PLANNED, max_parts=MAX_PLANNED, source_filters=SOURCE_FILTER_LABELS)
-
-    def episode_options_from(form) -> dict:
-        """Options for the episodes of a planned series, from the planning form."""
-        return {
-            "length": Length(form.get("length", "mittel")).value,
-            "language": Language(form.get("language", settings.default_language)).value,
-            "audience": Audience(form.get("audience", "regular")).value,
-            "handout": form.get("handout") == "on",
-            "tts": str(form.get("tts", "")) if str(form.get("tts", "")) in TTS_LABELS else "",
-            "research_depth": ResearchDepth(form.get("depth", "medium")).value,
-            "source_filter": SourceFilter(form.get("source_filter", "all")).value,
-        }
-
-    def parts_count(form) -> int:
-        try:
-            count = int(form.get("count") or 0)
-        except ValueError:
-            return 0
-        return count if MIN_PLANNED <= count <= MAX_PLANNED else 0
-
-    @app.post("/series/plan")
-    async def series_plan_new(request: Request):
-        """A new series, planned by Claude after a deep research."""
-        require_user(request)
-        form = await request.form()
-        check_csrf(request, form.get("csrf", ""))
-        goal = str(form.get("goal", "")).strip()
-        try:
-            options = episode_options_from(form)
-            if not goal:
-                raise JobError("Bitte beschreiben, worum es in der Reihe gehen soll.")
-            series = series_store.create(str(form.get("title", "")).strip() or goal[:60])
-            service.plan_series(series["id"], goal, parts_count(form), options)
-        except (JobError, SeriesError, ValueError) as exc:
-            flash(request, f"Konnte die Planung nicht starten: {exc}", "error")
-            return redirect("/series")
-        flash(request, "Planung gestartet: Claude recherchiert jetzt gründlich und plant dann die Reihe. Das dauert "
-                       "meist 15–30 Minuten; den Fortschritt siehst du hier.")
-        return redirect(f"/series#{series['id']}")
-
-    def plan_job_dir(series: dict):
-        job_id = (series.get("plan") or {}).get("job")
-        return (job_id, service.job_dir(job_id)) if job_id and store.get(job_id) else (None, None)
-
-    @app.post("/series/{series_id}/plan")
-    async def series_plan_action(request: Request, series_id: str):
-        """Plan the continuation of an existing series, or revise its plan with the listener's own words."""
-        require_user(request)
-        form = await request.form()
-        check_csrf(request, form.get("csrf", ""))
-        series = series_store.get(series_id)
-        if series is None:
-            flash(request, "Reihe nicht gefunden.", "error")
-            return redirect("/series")
-        job_id, _ = plan_job_dir(series)
-        try:
-            if form.get("action") == "revise":
-                if not job_id:
-                    raise JobError("Diese Reihe hat noch keine Planung, die angepasst werden könnte.")
-                service.revise_series_plan(job_id, str(form.get("instruction", "")))
-                flash(request, "Claude passt die Planung an; die Recherche wird wiederverwendet. Das dauert meist "
-                               "wenige Minuten.")
-            else:
-                goal = str(form.get("goal", "")).strip() or f"{series['title']}. {series.get('arc', '')}".strip()
-                service.plan_series(series_id, goal, parts_count(form), episode_options_from(form))
-                flash(request, "Planung gestartet: Claude recherchiert gründlich und plant, wie die Reihe weitergeht.")
-        except (JobError, SeriesError, ValueError) as exc:
-            flash(request, str(exc), "error")
-        return redirect(f"/series#{series_id}")
-
-    def create_planned(series: dict, index: int) -> str:
-        return service.create_planned(series["id"], index, origin="web").id
-
-    @app.post("/series/{series_id}/plan/items")
-    async def series_plan_items(request: Request, series_id: str):
-        """Create one planned part (or all of them, in order), or remove one from the plan."""
-        require_user(request)
-        form = await request.form()
-        check_csrf(request, form.get("csrf", ""))
-        series = series_store.get(series_id)
-        items = ((series or {}).get("plan") or {}).get("items") or []
-        action = str(form.get("action", ""))
-        try:
-            index = int(form.get("index", -1))
-        except ValueError:
-            index = -1
-        try:
-            if series is None:
-                raise SeriesError("Reihe nicht gefunden.")
-            if action == "all":
-                created = [create_planned(series_store.get(series_id), 0) for _ in items]
-                flash(request, f"{len(created)} Folgen angelegt. Sie entstehen nacheinander, jede kennt die vorigen.")
-            elif not 0 <= index < len(items):
-                raise SeriesError("Diesen geplanten Teil gibt es nicht (mehr).")
-            elif action == "remove":
-                series_store.remove_item(series_id, index)
-                flash(request, f"„{items[index]['title']}“ aus der Planung entfernt.")
-            else:
-                job_id = create_planned(series, index)
-                flash(request, f"Folge „{items[index]['title']}“ angelegt.")
-                return redirect(f"/episodes/{job_id}")
-        except (JobError, SeriesError, ValueError) as exc:
-            flash(request, str(exc), "error")
-        return redirect(f"/series#{series_id}")
-
-    @app.post("/series")
-    async def series_create(request: Request):
-        require_user(request)
-        form = await request.form()
-        check_csrf(request, form.get("csrf", ""))
-        try:
-            series_store.create(str(form.get("title", "")), str(form.get("arc", "")))
-            flash(request, "Reihe angelegt. Wähle sie beim Erstellen einer Episode aus, um den ersten Teil zu starten.")
-        except SeriesError as exc:
-            flash(request, str(exc), "error")
-        return redirect("/series")
-
-    @app.post("/series/{series_id}")
-    async def series_update(request: Request, series_id: str):
-        require_user(request)
-        form = await request.form()
-        check_csrf(request, form.get("csrf", ""))
-        try:
-            if form.get("action") == "delete":
-                series_store.delete(series_id)
-                flash(request, "Reihe aufgelöst – die Folgen bleiben erhalten.")
-            else:
-                series_store.update(series_id, str(form.get("title", "")), str(form.get("arc", "")))
-                flash(request, "Reihe gespeichert.")
-        except SeriesError as exc:
-            flash(request, str(exc), "error")
-        return redirect("/series")
 
     @app.post("/episodes/{job_id}/delete")
     async def delete(request: Request, job_id: str):
         await job_action(request, job_id, lambda form: service.delete(job_id))
         if store.get(job_id) is None:
-            series_store.remove_episode(job_id)
             return redirect("/")
         return redirect(f"/episodes/{job_id}")
 

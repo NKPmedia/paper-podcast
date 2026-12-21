@@ -25,7 +25,7 @@ self.addEventListener("activate", (event) => {
 });
 
 const AUDIO_PATH = /^\/episodes\/[^/]+\/audio$/;
-const PAGE_PATH = /^\/($|episodes\/[^/]+$|series$|new$)/;
+const PAGE_PATH = /^\/($|episodes\/[^/]+$|new$)/;
 
 self.addEventListener("fetch", (event) => {
   const request = event.request;

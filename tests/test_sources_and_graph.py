@@ -1,5 +1,4 @@
 import json
-from types import SimpleNamespace
 
 import pytest
 
@@ -8,7 +7,6 @@ from app.models import Candidate, EpisodeOptions, EpisodeRequest, Length, Resear
 from app.pipeline import create_job, load_context, run_pipeline
 from app.pipeline.research import merge_candidates, passes_filter
 from app.prompts import PromptStore
-from app.web import series_graph
 from tests.conftest import FakeClaude, FakeTTS, default_responses, mock_downloads
 
 PREPRINT = {"title": "Ein Paper", "arxiv_id": "2401.00001", "score": 9, "reason": "Kern",
@@ -72,17 +70,3 @@ async def test_overview_mode_searches_and_reads_reviews_first(settings):
     assert "Recent review articles and surveys" in claude.calls_for("ResearchPlan")[0].prompt
     selection = json.loads((job / "selection.json").read_text())
     assert selection["selected"][0]["id"] == "doi:10.1000/review"  # the recent review is read first
-
-
-def test_series_graph():
-    jobs = {"a": SimpleNamespace(status="done", display_title="Grundlagen <1>")}
-    linear = {"id": "s", "episodes": ["a"], "plan": {"assigned": {}, "items": [
-        {"title": "Zwei", "builds_on": [1]}, {"title": "Drei", "builds_on": [2]}]}}
-    graph = series_graph.render(linear, jobs)
-    assert graph and not graph["branched"] and "Grundlagen &lt;1&gt;" in graph["svg"]
-    assert 'href="/episodes/a"' in graph["svg"] and graph["svg"].count('class="edge"') == 2
-    branched = {**linear, "plan": {"assigned": {}, "items": [
-        {"title": "Zwei", "builds_on": [1]}, {"title": "Drei", "builds_on": [1]}, {"title": "Vier", "builds_on": [2, 3, 9]}]}}
-    graph = series_graph.render(branched, jobs)
-    assert graph["branched"] and graph["svg"].count('class="edge"') == 4  # unknown part 9 ignored
-    assert series_graph.render({**linear, "plan": {"items": [{"title": "x", "builds_on": []}]}}, jobs) is None

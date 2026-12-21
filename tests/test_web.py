@@ -96,6 +96,9 @@ def test_create_episode_runs_through_worker(web_settings):
         store = JobStore(web_settings.db_path)
         job = store.get(job_id)
         assert job.title == "Testepisode" and job.cost_usd > 0 and job.duration_s > 0
+        node = client.app.state.service.graph.by_job(job_id)
+        assert node["title"] == "Testepisode" and node["topic"] == "Festkörperbatterien" and node["tags"]  # tagged
+        assert "Im Graphen" in page.text
         request_json = json.loads((web_settings.episodes_dir / job_id / "request.json").read_text())
         assert "Mehr Humor." in request_json["blocks"]["style"]
         assert request_json["request"]["options"]["language"] == "en"

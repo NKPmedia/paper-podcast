@@ -1,7 +1,8 @@
 """Job service (create, cancel, retry, delete) and the single background worker.
 
-Every interface (web, API, scheduler) creates jobs through ``JobService``;
-the ``Worker`` runs one job at a time. Jobs interrupted by a restart are queued
+Every interface (web, API, scheduler) creates jobs through ``JobService``, which also keeps the
+knowledge graph in step: every episode job has a node (made on submit, or a planned node that the job
+takes over), plus the parent edges the user chose. The ``Worker`` runs one job at a time. Jobs interrupted by a restart are queued
 again and resume from the artifacts already on disk.
 """
 
@@ -12,19 +13,17 @@ import json
 import logging
 import shutil
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Iterable, Protocol
 
 from app.config import Settings
 from app.db import Job, JobStore, now
 from app.models import EpisodeRequest
 from app.errors import NeedsInput, format_error
+from app.graph import STRUCTURAL, GraphError, GraphStore
 from app.pipeline import (
-    PLAN_STAGE_NAMES, STAGE_NAMES, EpisodeContext, EpisodeLog, clarify, create_job, current_title, load_context,
-    run_pipeline,
+    STAGE_NAMES, EpisodeContext, EpisodeLog, clarify, create_job, current_title, load_context, run_pipeline,
 )
-from app.pipeline import series_plan
-from app.models import Audience, EpisodeOptions, Language, Length, ResearchDepth, SourceFilter
-from app.series import SeriesError, SeriesStore
+from app.models import EpisodeOptions
 from app.prompts import PromptStore
 
 log = logging.getLogger(__name__)
@@ -56,10 +55,11 @@ class JobError(RuntimeError):
 
 
 class JobService:
-    def __init__(self, settings: Settings, store: JobStore, prompts: PromptStore):
+    def __init__(self, settings: Settings, store: JobStore, prompts: PromptStore, graph: GraphStore | None = None):
         self.settings = settings
         self.store = store
         self.prompts = prompts
+        self.graph = graph or GraphStore(settings.db_path)
         self.worker: Worker | None = None
 
     def job_dir(self, job_id: str) -> Path:
@@ -72,9 +72,52 @@ class JobService:
         data = json.loads((self.job_dir(job_id) / "request.json").read_text(encoding="utf-8"))
         return EpisodeRequest.model_validate(data["request"])
 
-    def submit(self, request: EpisodeRequest, origin: str = "web") -> Job:
+    def submit(self, request: EpisodeRequest, origin: str = "web", parents: Iterable[tuple[str, str]] = (),
+               node_id: str | None = None) -> Job:
+        """Create an episode job and its graph node, with the parent edges ``[(parent_node_id, kind), …]``.
+
+        Without ``node_id`` a new node is made (title = the topic, shortened); with it the job takes over
+        that planned node. Everything is in place when this returns, so the worker sees the edges from the
+        start. A bad parent or node raises ``GraphError`` and leaves neither job nor directory behind.
+        """
+        parents = [(p, k) for p, k in parents]
+        for parent_id, kind in parents:  # validate before anything is created
+            if self.graph.get(parent_id) is None:
+                raise GraphError(f"Unbekannter Knoten: {parent_id}")
+            if kind not in STRUCTURAL:
+                raise GraphError(f"Ungültige Verbindungsart „{kind}“. Erlaubt: {', '.join(STRUCTURAL)}.")
+        if node_id is not None:
+            node = self.graph.get(node_id)
+            if node is None:
+                raise GraphError(f"Unbekannter Knoten: {node_id}")
+            if node["job_id"]:
+                raise GraphError("Dieser Knoten ist schon eine Folge.")
+            if any(p == node_id for p, _ in parents):
+                raise GraphError("Ein Knoten kann nicht mit sich selbst verbunden werden.")
         job_dir = create_job(self.settings, request, self.prompts)
         job = self.store.add(job_dir.name, request.topic, origin)
+        added: list[str] = []
+        try:
+            if node_id is None:
+                title = " ".join(request.topic.split())[:120]
+                node = self.graph.add_node(title, request.topic, job_id=job.id)
+            for parent_id, kind in parents:
+                known = self.graph.edge(parent_id, node["id"]) if node_id else None
+                self.graph.add_edge(parent_id, node["id"], kind, created_by="user")
+                if node_id and not known:
+                    added.append(parent_id)
+            if node_id is not None:
+                node = self.graph.attach_job(node_id, job.id)
+        except GraphError:
+            if node_id is None:
+                if made := self.graph.by_job(job.id):
+                    self.graph.delete_node(made["id"])
+            else:
+                for parent_id in added:
+                    self.graph.remove_edge(parent_id, node_id)
+            self.store.delete(job.id)
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
         self._wake()
         return job
 
@@ -82,72 +125,42 @@ class JobService:
         job = self._get(job_id)
         if job.active:
             raise JobError("Job läuft bereits")
-        names = PLAN_STAGE_NAMES if job.kind == "series_plan" else STAGE_NAMES
-        if from_stage is not None and from_stage not in names:
+        if from_stage is not None and from_stage not in STAGE_NAMES:
             raise JobError(f"Unbekannte Stufe: {from_stage}")
         self.store.update(job_id, status="queued", error="", message="", from_stage=from_stage, finished_at=None)
         self._wake()
 
-    def plan_series(self, series_id: str, goal: str, count: int, episode_options: dict, origin: str = "web") -> Job:
-        """Start a planning job: deep research of the goal, then a plan for the series."""
-        goal = goal.strip()
-        if not goal:
-            raise JobError("Bitte beschreiben, worum es in der Reihe gehen soll.")
-        request = EpisodeRequest(topic=goal, options=EpisodeOptions(
-            research_depth=ResearchDepth.deep, clarify=False, research_mode="overview",
-            source_filter=SourceFilter(episode_options.get("source_filter", "all")),
-            length=Length(episode_options.get("length", "mittel")),
-            language=Language(episode_options.get("language", "de")),
-            extra_instructions=series_plan.RESEARCH_HINT,
-        ))
-        job_dir = create_job(self.settings, request, self.prompts)
-        series_plan.save_request(job_dir, {"series_id": series_id, "count": count, "episode_options": episode_options,
-                                           "revisions": []})
-        job = self.store.add(job_dir.name, goal, origin, kind="series_plan")
-        SeriesStore(self.settings.series_path, self.settings.episodes_dir).set_plan_job(series_id, job.id)
-        self._wake()
-        return job
+    def create_planned(self, node_id: str, origin: str = "web") -> Job:
+        """Produce one planned node as an episode: its topic and stored options, no clarifying questions.
 
-    def create_planned(self, series_id: str, index: int, origin: str = "web") -> Job:
-        """Turn a planned part of a series into an episode, with the options chosen for the planning."""
-        series_store = SeriesStore(self.settings.series_path, self.settings.episodes_dir)
-        series = series_store.get(series_id)
-        if series is None:
-            raise SeriesError("Reihe nicht gefunden.")
-        plan = series.get("plan") or {}
-        items = plan.get("items") or []
-        if not 0 <= index < len(items):
-            raise SeriesError("Diesen geplanten Teil gibt es nicht (mehr).")
-        plan_job = plan.get("job")
-        stored = {}
-        if plan_job and self.store.get(plan_job):
-            stored = series_plan.load_request(self.job_dir(plan_job)).get("episode_options", {})
-        options = EpisodeOptions(
-            length=Length(stored.get("length", "mittel")), language=Language(stored.get("language", "de")),
-            research_depth=ResearchDepth(stored.get("research_depth", "medium")),
-            audience=Audience(stored.get("audience", "regular")), handout=bool(stored.get("handout")),
-            tts=stored.get("tts", ""), clarify=False,
-            source_filter=SourceFilter(stored.get("source_filter", "all")),
-        )
-        job = self.submit(EpisodeRequest(topic=items[index]["topic"], options=options), origin=origin)
-        series_store.assign_item(series_id, index, job.id)  # before the next await: the worker sees it
-        return job
+        The node keeps its edges, so the episode sees its (finished) parents.
+        """
+        node = self.graph.get(node_id)
+        if node is None:
+            raise GraphError(f"Unbekannter Knoten: {node_id}")
+        if node["job_id"]:
+            raise GraphError("Dieser Knoten ist schon eine Folge.")
+        stored = {k: v for k, v in (node["options"] or {}).items() if k in EpisodeOptions.model_fields}
+        try:
+            options = EpisodeOptions(**{**EpisodeOptions().model_dump(), **stored, "clarify": False})
+        except ValueError as exc:
+            raise GraphError(f"Die gespeicherten Optionen des Knotens sind ungültig: {exc}") from exc
+        return self.submit(EpisodeRequest(topic=node["topic"], options=options), origin=origin, node_id=node_id)
 
-    def revise_series_plan(self, job_id: str, instruction: str) -> None:
-        """Change an existing plan with the listener's own words; the research is reused."""
-        instruction = " ".join(instruction.split())[:3000]
-        if not instruction:
-            raise JobError("Bitte beschreiben, was an der Planung geändert werden soll.")
-        job = self._get(job_id)
-        if job.active:
-            raise JobError("Die Planung läuft gerade – bitte warten, bis sie fertig ist.")
-        job_dir = self.job_dir(job_id)
-        request = series_plan.load_request(job_dir)
-        request["revisions"].append({"instruction": instruction, "at": now(), "applied": False})
-        series_plan.save_request(job_dir, request)
-        # Without a finished research the whole planning resumes; otherwise only the plan is redone.
-        done = (job_dir / "research.md").exists() and (job_dir / series_plan.RESULT_FILE).exists()
-        self.retry(job_id, "series_plan" if done else None)
+    def create_planned_from(self, node_id: str, origin: str = "web") -> list[Job]:
+        """Produce the node (if still planned) and all planned descendants, parents first.
+
+        The queue runs the jobs in creation order, so every episode sees its finished parents."""
+        return [self.create_planned(n["id"], origin) for n in self.graph.planned_from(node_id)]
+
+    def remove_planned(self, node_id: str) -> None:
+        """Delete a node that is still only planned (with its edges)."""
+        node = self.graph.get(node_id)
+        if node is None:
+            raise GraphError(f"Unbekannter Knoten: {node_id}")
+        if node["job_id"]:
+            raise GraphError("Nur geplante Knoten lassen sich entfernen; Folgen werden als Episode gelöscht.")
+        self.graph.delete_node(node_id)
 
     def answer(self, job_id: str, answers: list[str]) -> None:
         """Store the answers to the clarifying questions and queue the job again."""
@@ -173,6 +186,8 @@ class JobService:
         if job.active:
             raise JobError("Laufende Jobs zuerst abbrechen")
         shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
+        if node := self.graph.by_job(job_id):
+            self.graph.delete_node(node["id"])
         self.store.delete(job_id)
 
     def _get(self, job_id: str) -> Job:
@@ -192,7 +207,7 @@ class Worker:
     def __init__(self, service: JobService, context_factory: ContextFactory | None = None):
         self.service = service
         self.store = service.store
-        self.context_factory = context_factory or (lambda d: load_context(d, service.settings))
+        self.context_factory = context_factory or (lambda d: load_context(d, service.settings, graph=service.graph))
         self._wake_event = asyncio.Event()
         self._current: tuple[str, asyncio.Task] | None = None
         self._cancel_requested: set[str] = set()
@@ -289,16 +304,12 @@ class Worker:
         finally:
             self._current = None
 
-        if job.kind == "series_plan":
-            plan = json.loads((job_dir / series_plan.RESULT_FILE).read_text(encoding="utf-8"))
-            self.store.update(job.id, status="done", stage="", message="Reihe geplant", from_stage=None,
-                              title=plan["title"], finished_at=now(), cost_usd=episode_cost(job_dir))
-            await self._emit(job.id, "done")
-            return
         episode = json.loads((job_dir / "episode.json").read_text(encoding="utf-8"))
         self.store.update(
             job.id, status="done", stage="", message="Fertig", from_stage=None,
             title=episode["title"], duration_s=episode["duration_seconds"],
             finished_at=now(), cost_usd=episode_cost(job_dir),
         )
+        if node := self.service.graph.by_job(job.id):
+            self.service.graph.update_node(node["id"], title=episode["title"])
         await self._emit(job.id, "done")

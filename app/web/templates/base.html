@@ -22,7 +22,7 @@
   <script src="/static/app.js" defer></script>
 </head>
 {% set path = request.url.path %}
-{% set tab = "new" if path.startswith("/new") else "episodes" if path == "/" or path.startswith("/episodes") else "series" if path.startswith("/series") else "more" if path.startswith(("/more", "/prompts", "/skills", "/connections", "/settings")) else "" %}
+{% set tab = "new" if path.startswith("/new") else "episodes" if path == "/" or path.startswith("/episodes") else "more" if path.startswith(("/more", "/prompts", "/skills", "/connections", "/settings")) else "" %}
 <body class="{% if user %}with-tabbar{% endif %}" {% if user %}data-app{% endif %}>
   <header class="topbar">
     <a class="brand" href="/">🎙️ {{ settings.podcast_name }}</a>
@@ -30,7 +30,6 @@
     <nav class="topnav" aria-label="Hauptmenü">
       <a href="/" {% if tab == "episodes" %}class="active"{% endif %}>Episoden</a>
       <a href="/new" {% if tab == "new" %}class="active"{% endif %}>Neue Episode</a>
-      <a href="/series" {% if tab == "series" %}class="active"{% endif %}>Reihen</a>
       <a href="/prompts" {% if path.startswith("/prompts") %}class="active"{% endif %}>Prompts</a>
       <a href="/skills" {% if path.startswith("/skills") %}class="active"{% endif %}>Skills</a>
       <a href="/connections" {% if path.startswith("/connections") %}class="active"{% endif %}>Verbindungen</a>
@@ -52,7 +51,6 @@
   <nav class="tabbar" aria-label="Hauptmenü">
     <a href="/" {% if tab == "episodes" %}class="active" aria-current="page"{% endif %}><span class="tab-icon" aria-hidden="true">🎧</span>Episoden</a>
     <a href="/new" {% if tab == "new" %}class="active" aria-current="page"{% endif %}><span class="tab-icon" aria-hidden="true">＋</span>Neu</a>
-    <a href="/series" {% if tab == "series" %}class="active" aria-current="page"{% endif %}><span class="tab-icon" aria-hidden="true">📚</span>Reihen</a>
     <a href="/more" {% if tab == "more" %}class="active" aria-current="page"{% endif %}><span class="tab-icon" aria-hidden="true">☰</span>Mehr</a>
   </nav>
   {% endif %}

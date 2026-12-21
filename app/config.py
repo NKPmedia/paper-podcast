@@ -107,10 +107,6 @@ class Settings(BaseModel):
         return self.data_dir / "assets"
 
     @property
-    def series_path(self) -> Path:
-        return self.data_dir / "series.json"
-
-    @property
     def db_path(self) -> Path:
         return self.data_dir / DB_NAME
 

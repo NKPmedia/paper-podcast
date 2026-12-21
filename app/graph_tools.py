@@ -18,6 +18,7 @@ from pathlib import Path
 
 from app.claude import ToolError, ToolSpec
 from app.graph import STRUCTURAL, GraphError, GraphStore
+from app.graph_context import tag_tree_text
 from app.library import load_memory
 
 MAX_SEARCH_LINES = 20
@@ -184,21 +185,7 @@ def read_tools(graph: GraphStore, episodes_dir: Path) -> list[ToolSpec]:
         return head + "\n" + "\n".join(page)
 
     def list_tags(args: dict) -> str:
-        tags = graph.tags()
-        if not tags:
-            return "No tags yet."
-        children: dict = {}
-        for t in tags:
-            children.setdefault(t["parent_id"], []).append(t)
-        out: list[str] = []
-
-        def walk(parent_id, depth: int) -> None:
-            for t in children.get(parent_id, []):
-                out.append(f"{'  ' * depth}- {t['name']} ({t['count']})" + (f": {t['description']}" if t["description"] else ""))
-                walk(t["id"], depth + 1)
-
-        walk(None, 0)
-        return "\n".join(out)
+        return tag_tree_text(graph) or "No tags yet."
 
     return [
         ToolSpec("graph_search", "Search the podcast knowledge graph. Matches title, topic, planned goal, tags and "

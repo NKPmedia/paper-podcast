@@ -100,7 +100,6 @@ def manifest(settings, cover: Path) -> dict:
         "icons": [icon("icon-192"), icon("icon-512"), icon("maskable-512", "maskable")],
         "shortcuts": [
             {"name": "Neue Episode", "url": "/new", "icons": [icon("icon-192")]},
-            {"name": "Reihen", "url": "/series", "icons": [icon("icon-192")]},
         ],
         # Android: "share" a link or text from another app to start an episode about it.
         "share_target": {"action": "/share", "method": "GET",

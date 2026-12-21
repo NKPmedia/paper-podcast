@@ -50,7 +50,7 @@
     {% for job in jobs %}
     <li data-job-id="{{ job.id }}">
       <a href="/episodes/{{ job.id }}" class="job-title">{{ job.display_title }}</a>
-      <span class="meta">{{ job.created_at | time }}{% if job.duration_s %} · {{ job.duration_s | duration }} min{% endif %}{% if job.id in parts %} · {{ parts[job.id][0].title }}, Teil {{ parts[job.id][1] }}{% endif %}</span>
+      <span class="meta">{{ job.created_at | time }}{% if job.duration_s %} · {{ job.duration_s | duration }} min{% endif %}{% if tags.get(job.id) %} · {{ tags[job.id][:3] | join(", ") }}{% endif %}</span>
       <span class="badge {{ job.status }}" data-field="status">{{ status_labels[job.status] }}{% if job.status == "running" and job.stage %} · {{ stage_labels.get(job.stage, job.stage) }}{% endif %}</span>
       <span class="offline-mark" data-offline-mark="{{ job.id }}" hidden title="Offline gespeichert">📥</span>
     </li>

@@ -52,7 +52,7 @@ class Job:
     created_at: str
     started_at: str | None
     finished_at: str | None
-    kind: str = "episode"  # episode | series_plan
+    kind: str = "episode"  # episode (phase 2b adds expand | plan)
 
     @property
     def active(self) -> bool:
@@ -70,7 +70,7 @@ class JobStore:
         with self._connect() as conn:
             conn.executescript(SCHEMA)
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
-            if "kind" not in columns:  # added with series planning
+            if "kind" not in columns:  # added with planning jobs
                 conn.execute("ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'episode'")
 
     @contextmanager

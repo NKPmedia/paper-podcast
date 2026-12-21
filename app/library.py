@@ -2,7 +2,8 @@
 
 After an episode is finished, the ``memory`` stage stores ``memory.json`` in its job
 directory: a one-sentence mini summary, a longer reference summary written for
-referring back, key concepts and up to five follow-up suggestions.
+referring back, key concepts and up to five follow-up suggestions. How episodes relate (parents,
+siblings, planned children, tags) is the knowledge graph's business: see ``app.graph_context``.
 
 Prompts only ever include the **mini summaries** of all earlier episodes. The long
 summaries are copied into ``<job_dir>/library/<id>.md`` so that Claude can read the
@@ -48,7 +49,6 @@ def _entry(job_dir: Path) -> dict | None:
         "reference": memory.get("reference_summary", ""),
         "key_concepts": memory.get("key_concepts", []),
         "references": memory.get("references", []),
-        "follows": memory.get("follows", ""),
     }
 
 
@@ -89,41 +89,3 @@ def snapshot(job_dir: Path, episodes_dir: Path) -> list[dict]:
     index = [{k: e[k] for k in ("id", "title", "date", "mini")} for e in library]
     (target / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
     return library
-
-
-def prompt_context(settings, job_id: str, options) -> dict:
-    """Earlier episodes, the followed-up episode and the series, for the plan and script prompts."""
-    from app.series import SeriesStore, prompt_context as series_context
-
-    episodes_dir = settings.episodes_dir
-    series = series_context(SeriesStore(settings.series_path, episodes_dir), episodes_dir, job_id)
-    follows = episode(episodes_dir, options.follows)
-    if follows and series and series["previous"] and series["previous"]["id"] == follows["id"]:
-        follows = None  # the series section already brings the previous part in full
-    return {"follows": follows, "series": series, "audience": options.audience.value}
-
-
-def links(episodes_dir: Path, episode_id: str) -> dict:
-    """Links of one episode: the episodes it builds on or mentions, and those that mention it."""
-    own = load_memory(episodes_dir / episode_id) or {}
-    outgoing = []
-    seen = set()
-    if own.get("follows"):
-        outgoing.append({"id": own["follows"], "how": "", "kind": "follows"})
-        seen.add(own["follows"])
-    for ref in own.get("references", []):
-        if ref.get("id") not in seen:
-            outgoing.append({**ref, "kind": "mentions"})
-            seen.add(ref.get("id"))
-    incoming = []
-    for e in entries(episodes_dir, exclude=episode_id, limit=10_000):
-        if e["follows"] == episode_id:
-            incoming.append({"id": e["id"], "title": e["title"], "how": "", "kind": "follows"})
-        else:
-            how = next((r.get("how", "") for r in e["references"] if r.get("id") == episode_id), None)
-            if how is not None:
-                incoming.append({"id": e["id"], "title": e["title"], "how": how, "kind": "mentions"})
-    for link in outgoing:
-        target = _read(episodes_dir / link["id"] / "episode.json") if "/" not in link["id"] else None
-        link["title"] = (target or {}).get("title", "")
-    return {"outgoing": [o for o in outgoing if o["title"]], "incoming": incoming}

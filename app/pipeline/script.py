@@ -1,4 +1,9 @@
-"""Stage 2: Claude writes the two-person dialogue → script.json (validated)."""
+"""Stage 2: Claude writes the two-person dialogue → script.json (validated).
+
+The prompt brings in the episode's place in the knowledge graph (``app.graph_context``): a recap that
+connects to the parents, no overlap with siblings, a teaser for the first planned child. Claude can Read
+the parents' copied research and papers in ``neighbors/`` and has the read-only graph tools.
+"""
 
 from __future__ import annotations
 
@@ -7,10 +12,11 @@ import re
 
 from pydantic import ValidationError
 
-from app import library
+from app import graph_context, library
 from app.claude import ClaudeCall
 from app.models import Script, Source, json_schema
 from app.errors import PodcastError
+from app.graph_tools import read_tools
 from app.pipeline import clarify
 from app.pipeline.research import papers_for_prompt
 from app.prompts import render_stage
@@ -111,9 +117,10 @@ async def run(ctx) -> None:
         papers=papers,
         clarifications=clarify.answers_text(ctx.job_dir),
         library=earlier,
-        **library.prompt_context(ctx.settings, ctx.job_dir.name, opts),
+        **graph_context.prompt_context(ctx.settings, ctx.graph, ctx.job_dir.name, opts),
         **{**ctx.prompt_context, "language_name": opts.language.english_name},
     )
+    graph_tools = read_tools(ctx.graph, ctx.settings.episodes_dir)
     session_id = None
     problems: list[str] = []
     for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -122,6 +129,7 @@ async def run(ctx) -> None:
                 prompt=prompt,
                 cwd=ctx.job_dir,
                 tools=TOOLS,
+                custom_tools=graph_tools,
                 skills=skills,
                 system_append=ctx.blocks["system"],
                 output_schema=json_schema(Script),

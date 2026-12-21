@@ -19,10 +19,29 @@ The podcast keeps a memory of all its episodes. When a new episode is written, t
 # Earlier episodes
 
 {% for e in library %}- {{ e.date }} · {{ e.title }}: {{ e.mini }}
-{% endfor %}{% endif %}{% if series %}
-# Series
+{% endfor %}{% endif %}{% if node %}
+# Knowledge graph
 
-This episode is part {{ series.part }} of the series "{{ series.title }}".{% if series.arc %} Common thread: {{ series.arc }}{% endif %}
+The episodes of the podcast form a knowledge graph; this episode is the node `{{ node.id }}`. Tags are a shared vocabulary that you manage with tools.
+
+Current tag tree (name, number of tagged episodes, description):
+
+{% if tag_tree %}{{ tag_tree }}{% else %}(no tags yet){% endif %}
+
+Nodes already linked to this episode (do not link them again):
+{% for n in linked %}- `{{ n.id }}` · {{ n.title }} ({{ n.kind }}{% if n.status == "planned" %}, planned{% endif %})
+{% else %}- none
+{% endfor %}{% if graph.own and graph.own.goal %}
+The plan for this episode said: {{ graph.own.goal }}
+{% endif %}{% if graph.parents %}Tags of its parents: {% for p in graph.parents if p.tags %}{{ p.title }}: {{ p.tags | join(", ") }}{% if not loop.last %}; {% endif %}{% endfor %}
+{% endif %}
+Use these tools before you give your final answer:
+
+1. **Tag this episode** with `tag_node` (node_id `{{ node.id }}`): 3 to 8 tags that say what it is about (the field, the method, the phenomenon), from broad to specific.
+   - Reuse existing tags wherever one fits; do not create a near-duplicate under a different spelling.
+   - Create a new tag with `create_tag` only when nothing existing fits. Give it a one-line `description` and place it under a fitting `parent` tag, so the vocabulary stays a tree (a new broad field goes to the top level). Tags are short noun phrases in English.
+   - If you see two existing tags that are obviously the same thing, merge them with `merge_tags`; otherwise leave the vocabulary alone.
+2. **Link this episode** with `link_nodes` to at most 3 related existing nodes that are not linked yet: the episode builds on, deepens or broadens them (`direction` "from": the other node is the basis) or they build on this one ("to"), with a one-sentence `why`. Find candidates with `graph_search` (by words or tag) and check them with `graph_node`. Link only real relations; zero links is fine. Episodes this one merely mentions are linked automatically.
 {% endif %}
 # What to return
 
@@ -37,5 +56,4 @@ This episode is part {{ series.part }} of the series "{{ series.title }}".{% if 
 - `follow_ups`: up to {{ max_follow_ups }} follow-up episodes, the most rewarding first. Good follow-ups go deeper into something the episode only touched, explain a foundation it relied on, cover the critique or a competing approach, or follow the newest work. Each must be a substantial episode of its own{% if library %}, and must not repeat an earlier episode (building on one is fine){% endif %}. In {{ language_name }}:
   - `title`: a working title, at most 60 characters;
   - `topic`: the request for the new episode, one to three sentences that make sense without this episode (name papers, methods or authors where you can);
-  - `why`: one sentence on what the listener gains and how it builds on this episode.{% if series %}
-  Make the **first** suggestion the natural next part of the series "{{ series.title }}", following its common thread; the others may branch off.{% endif %}
+  - `why`: one sentence on what the listener gains and how it builds on this episode.

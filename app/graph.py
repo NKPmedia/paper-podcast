@@ -344,7 +344,7 @@ class GraphStore:
         own, other = ("dst", "src") if side == "parents" else ("src", "dst")
         with self._connect() as conn:
             self._node(conn, node_id)
-            edges = conn.execute(f"SELECT * FROM graph_edges WHERE {own} = ? ORDER BY created_at, {other}",
+            edges = conn.execute(f"SELECT * FROM graph_edges WHERE {own} = ? ORDER BY created_at, rowid",
                                  (node_id,)).fetchall()
             nodes = {n["id"]: n for n in self._nodes(conn)}
         return [{**nodes[e[other]], "kind": e["kind"], "why": e["why"], "created_by": e["created_by"]}

@@ -125,10 +125,10 @@ def test_start_page_lists_and_new_page_has_the_form(web_settings):
         login(client)
         start = client.get("/").text
         assert "＋ Neue Episode" in start and 'action="/episodes"' not in start
-        form = client.get("/new?topic=Mamba&series=x").text
+        form = client.get("/new?topic=Mamba&parent=nope").text
         assert 'action="/episodes"' in form and ">Mamba</textarea>" in form
-        old = client.get("/?topic=Mamba%20Paper&follows=abc", follow_redirects=False)
-        assert old.status_code == 303 and old.headers["location"] == "/new?topic=Mamba%20Paper&follows=abc"
+        old = client.get("/?topic=Mamba%20Paper&parent=abc", follow_redirects=False)
+        assert old.status_code == 303 and old.headers["location"] == "/new?topic=Mamba%20Paper&parent=abc"
         bad = client.post("/episodes", data={"csrf": csrf(client), "topic": ""}, follow_redirects=False)
         assert bad.headers["location"] == "/new"
 
