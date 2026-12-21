@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ job.display_title }} · {{ settings.podcast_name }}{% endblock %}
-{% block head %}<script src="/static/nodes.js" defer></script>{% endblock %}
+{% block head %}<script src="{{ asset("nodes.js") }}" defer></script>{% endblock %}
 {% block content %}
 <section class="card" data-episode-status="/episodes/{{ job.id }}/status.json" data-status="{{ job.status }}">
   <p class="muted"><a href="/graph{% if base %}?focus={{ base.id }}{% endif %}">← Graph</a>{% if base %} · Ausgangsknoten: <a href="{% if base.job_id %}/episodes/{{ base.job_id }}{% else %}/graph?focus={{ base.id }}{% endif %}">{{ base.title }}</a>{% endif %}</p>

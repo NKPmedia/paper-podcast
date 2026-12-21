@@ -348,6 +348,16 @@
   // --- installable app ------------------------------------------------------------------------
 
   if (loggedIn && "serviceWorker" in navigator && window.isSecureContext) {
+    // An update replaces the worker; this page was built with the old version's CSS and JS (served by the old
+    // worker), so reload it once, unless the user is typing something.
+    const updating = Boolean(navigator.serviceWorker.controller);
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      const typing = document.activeElement && document.activeElement.matches("input, textarea, select");
+      if (!updating || reloaded || typing) return;
+      reloaded = true;
+      window.location.reload();
+    });
     navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => { /* the site works without it */ });
   }
 

@@ -36,6 +36,11 @@
     const tabHeight = tabbar && getComputedStyle(tabbar).display !== "none" ? tabbar.offsetHeight : 0;
     const top = root.getBoundingClientRect().top;
     root.style.height = Math.max(340, window.innerHeight - top - tabHeight - 12) + "px";
+    // The CSS lets the canvas fill the page. Should it be missing (an outdated style.css), give the canvas a
+    // height of its own, or the graph would be drawn into an invisible, 0 px high box.
+    if (canvas.clientHeight < 100) {
+      canvas.style.height = Math.max(340, window.innerHeight - canvas.getBoundingClientRect().top - tabHeight - 12) + "px";
+    }
     if (state.cy) state.cy.resize();
   }
 

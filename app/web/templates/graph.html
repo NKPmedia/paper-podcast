@@ -2,10 +2,10 @@
 {% import "_graph_macros.html" as g with context %}
 {% block title %}Graph · {{ settings.podcast_name }}{% endblock %}
 {% block head %}
-  <script src="/static/vendor/cytoscape.min.js" defer></script>
-  <script src="/static/vendor/cytoscape-dagre.min.js" defer></script>
-  <script src="/static/nodes.js" defer></script>
-  <script src="/static/graph.js" defer></script>
+  <script src="{{ asset("vendor/cytoscape.min.js") }}" defer></script>
+  <script src="{{ asset("vendor/cytoscape-dagre.min.js") }}" defer></script>
+  <script src="{{ asset("nodes.js") }}" defer></script>
+  <script src="{{ asset("graph.js") }}" defer></script>
 {% endblock %}
 {% block content %}
 {% if empty %}
