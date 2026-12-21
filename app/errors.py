@@ -1,7 +1,7 @@
 """User-facing errors: a clear German message plus optional technical details.
 
 Jobs store the error as one text: the message, then ``\\n\\nDetails:\\n`` and the
-details. The web UI and Telegram show the message prominently and the details on
+details. The web UI shows the message prominently and the details on
 request.
 """
 
@@ -11,7 +11,7 @@ import traceback
 
 DETAILS_MARKER = "\n\nDetails:\n"
 STEP_NAMES = {"research": "Recherche", "script": "Skript", "handout": "Handout", "tts": "Sprachausgabe",
-              "audio": "Audio", "memory": "Verknüpfung", "series_plan": "Reihenplanung"}
+              "audio": "Audio", "memory": "Verknüpfung", "graph_plan": "Planung", "expand": "Erweitern"}
 
 
 class PodcastError(RuntimeError):

@@ -4,7 +4,7 @@
   <h1>Verbindungen</h1>
   <p class="muted">So erreichst du deine Episoden außerhalb dieser Seite.</p>
   {% if not public_base_url %}
-  <div class="flash">Tipp: Setze <code>PUBLIC_BASE_URL</code> (z.B. <code>https://podcast.example.org</code>), damit Links im Feed und in Telegram auf die richtige Adresse zeigen. Bis dahin wird <code>{{ base }}</code> verwendet.</div>
+  <div class="flash">Tipp: Setze <code>PUBLIC_BASE_URL</code> (z.B. <code>https://podcast.example.org</code>), damit Links im Feed auf die richtige Adresse zeigen. Bis dahin wird <code>{{ base }}</code> verwendet.</div>
   {% endif %}
 </section>
 
@@ -39,15 +39,6 @@
   <p>Abonniere diese private Adresse in deiner Podcast-App (z.B. AntennaPod, Pocket Casts, Apple Podcasts über „Sendung per URL folgen“). Neue Episoden erscheinen dort automatisch, mit Kapiteln und Handout-Link.</p>
   <div class="copy-row"><input readonly value="{{ feed_url }}" id="feed-url"><button type="button" data-copy="#feed-url">Kopieren</button></div>
   <p class="hint">Die Adresse enthält einen geheimen Schlüssel; gib sie nicht weiter. Neuer Schlüssel: Datei <code>data/feed_token</code> löschen oder <code>FEED_TOKEN</code> setzen und neu starten.</p>
-</section>
-
-<section class="card">
-  <h2>💬 Telegram</h2>
-  {% if telegram_enabled %}
-  <p>Aktiv{% if telegram_chats %} für Chat-ID(s) {{ telegram_chats | join(", ") }}{% else %}, aber noch im Einrichtungsmodus: Schreib dem Bot, er antwortet mit deiner Chat-ID. Trage sie in <code>TELEGRAM_ALLOWED_CHAT_IDS</code> ein{% endif %}.</p>
-  {% else %}
-  <p class="muted">Nicht eingerichtet. Bot bei @BotFather anlegen und <code>TELEGRAM_BOT_TOKEN</code> setzen.</p>
-  {% endif %}
 </section>
 
 {% endblock %}

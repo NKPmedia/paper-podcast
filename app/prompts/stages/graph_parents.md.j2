@@ -1,0 +1,16 @@
+{% set verbs = {"builds_on": "builds on", "deepens": "goes deeper into", "broadens": "broadens beyond"} %}{% for p in graph.parents %}## Parent: "{{ p.title }}" (this episode {{ verbs[p.kind] }} it)
+{% if p.why %}Why: {{ p.why }}
+{% endif %}{% if p.finished %}{% if p.mini %}In one line: {{ p.mini }}
+{% endif %}{% if p.key_concepts %}Key concepts: {{ p.key_concepts | join(", ") }}
+{% endif %}{% if p.tags %}Tags: {{ p.tags | join(", ") }}
+{% endif %}{% if p.reference %}
+What it covered:
+
+{{ p.reference }}
+{% endif %}{% if p.research %}
+Its research notes: `{{ p.research }}`
+{% endif %}{% if p.papers %}Papers it already read (full texts):
+{% for paper in p.papers %}- `{{ paper.file }}`: {{ paper.title }}
+{% endfor %}{% endif %}{% else %}Not produced yet, only planned.{% if p.goal %} Its goal: {{ p.goal }}{% endif %} Do not rely on its content.
+{% endif %}
+{% endfor %}

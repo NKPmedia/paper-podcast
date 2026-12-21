@@ -45,14 +45,16 @@
 
 <section class="card">
   <h2>Alle Episoden</h2>
-  {% if not jobs %}<p class="muted">Noch keine Episoden. Tippe auf <a href="/new">Neue Episode</a> – die erste dauert je nach Länge und Recherche-Tiefe etwa 10 bis 40 Minuten.</p>{% endif %}
+  {% if tag_filter %}<p class="filter-note">Nur Folgen mit dem Tag <span class="chip">{{ tag_filter }}</span> (und seinen Unter-Tags) · <a href="/">alle zeigen</a> · <a href="/graph?tag={{ tag_filter | urlencode }}">im Graphen</a></p>{% endif %}
+  {% if not jobs and tag_filter %}<p class="muted">Keine Folgen mit diesem Tag.</p>{% elif not jobs %}<p class="muted">Noch keine Episoden. Tippe auf <a href="/new">Neue Episode</a> – die erste dauert je nach Länge und Recherche-Tiefe etwa 10 bis 40 Minuten.</p>{% endif %}
   <ul class="jobs" data-poll="/jobs.json">
     {% for job in jobs %}
     <li data-job-id="{{ job.id }}">
       <a href="/episodes/{{ job.id }}" class="job-title">{{ job.display_title }}</a>
-      <span class="meta">{{ job.created_at | time }}{% if job.duration_s %} · {{ job.duration_s | duration }} min{% endif %}{% if job.id in parts %} · {{ parts[job.id][0].title }}, Teil {{ parts[job.id][1] }}{% endif %}</span>
+      <span class="meta">{{ job.created_at | time }}{% if job.duration_s %} · {{ job.duration_s | duration }} min{% endif %}</span>
       <span class="badge {{ job.status }}" data-field="status">{{ status_labels[job.status] }}{% if job.status == "running" and job.stage %} · {{ stage_labels.get(job.stage, job.stage) }}{% endif %}</span>
       <span class="offline-mark" data-offline-mark="{{ job.id }}" hidden title="Offline gespeichert">📥</span>
+      {% if tags.get(job.id) %}<ul class="chips job-tags">{% for t in tags[job.id][:4] %}<li class="chip"><a href="/?tag={{ t | urlencode }}">{{ t }}</a></li>{% endfor %}</ul>{% endif %}
     </li>
     {% endfor %}
   </ul>

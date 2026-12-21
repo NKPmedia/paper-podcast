@@ -2,7 +2,8 @@
 
 After an episode is finished, the ``memory`` stage stores ``memory.json`` in its job
 directory: a one-sentence mini summary, a longer reference summary written for
-referring back, key concepts and up to five follow-up suggestions.
+referring back, key concepts and up to five follow-up suggestions. How episodes relate (parents,
+siblings, planned children, tags) is the knowledge graph's business: see ``app.graph_context``.
 
 Prompts only ever include the **mini summaries** of all earlier episodes. The long
 summaries are copied into ``<job_dir>/library/<id>.md`` so that Claude can read the
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Iterable
 from pathlib import Path
 
 MEMORY_FILE = "memory.json"
@@ -48,7 +50,6 @@ def _entry(job_dir: Path) -> dict | None:
         "reference": memory.get("reference_summary", ""),
         "key_concepts": memory.get("key_concepts", []),
         "references": memory.get("references", []),
-        "follows": memory.get("follows", ""),
     }
 
 
@@ -59,25 +60,37 @@ def episode(episodes_dir: Path, episode_id: str) -> dict | None:
     return _entry(episodes_dir / episode_id)
 
 
-def entries(episodes_dir: Path, exclude: str = "", limit: int = MAX_EPISODES) -> list[dict]:
-    """Finished episodes with a memory, newest first (job IDs start with a timestamp)."""
+def entries(episodes_dir: Path, exclude: str = "", limit: int | None = None,
+            include: Iterable[str] = ()) -> list[dict]:
+    """Finished episodes with a memory, newest first (job IDs start with a timestamp).
+
+    The ``limit`` newest ones, plus the ``include`` ids (e.g. the parents of an episode) even if older."""
     if not episodes_dir.exists():
         return []
+    limit = MAX_EPISODES if limit is None else limit
+    wanted = set(include)
     found = []
+    newest = 0
     for job_dir in sorted((d for d in episodes_dir.iterdir() if d.is_dir()), key=lambda d: d.name, reverse=True):
         if job_dir.name == exclude:
+            continue
+        within = newest < limit
+        if not within and job_dir.name not in wanted:
+            if newest >= limit and not wanted:
+                break
             continue
         entry = _entry(job_dir)
         if entry:
             found.append(entry)
-            if len(found) >= limit:
-                break
+            newest += within
     return found
 
 
-def snapshot(job_dir: Path, episodes_dir: Path) -> list[dict]:
-    """Copy the library into the job directory; returns the entries (newest first)."""
-    library = entries(episodes_dir, exclude=job_dir.name)
+def snapshot(job_dir: Path, episodes_dir: Path, include: Iterable[str] = ()) -> list[dict]:
+    """Copy the library into the job directory; returns the entries (newest first).
+
+    ``include``: ids that are part of it even beyond the newest ``MAX_EPISODES`` (finished parents)."""
+    library = entries(episodes_dir, exclude=job_dir.name, include=include)
     target = job_dir / LIBRARY_DIR
     shutil.rmtree(target, ignore_errors=True)
     if not library:
@@ -89,41 +102,3 @@ def snapshot(job_dir: Path, episodes_dir: Path) -> list[dict]:
     index = [{k: e[k] for k in ("id", "title", "date", "mini")} for e in library]
     (target / "index.json").write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
     return library
-
-
-def prompt_context(settings, job_id: str, options) -> dict:
-    """Earlier episodes, the followed-up episode and the series, for the plan and script prompts."""
-    from app.series import SeriesStore, prompt_context as series_context
-
-    episodes_dir = settings.episodes_dir
-    series = series_context(SeriesStore(settings.series_path, episodes_dir), episodes_dir, job_id)
-    follows = episode(episodes_dir, options.follows)
-    if follows and series and series["previous"] and series["previous"]["id"] == follows["id"]:
-        follows = None  # the series section already brings the previous part in full
-    return {"follows": follows, "series": series, "audience": options.audience.value}
-
-
-def links(episodes_dir: Path, episode_id: str) -> dict:
-    """Links of one episode: the episodes it builds on or mentions, and those that mention it."""
-    own = load_memory(episodes_dir / episode_id) or {}
-    outgoing = []
-    seen = set()
-    if own.get("follows"):
-        outgoing.append({"id": own["follows"], "how": "", "kind": "follows"})
-        seen.add(own["follows"])
-    for ref in own.get("references", []):
-        if ref.get("id") not in seen:
-            outgoing.append({**ref, "kind": "mentions"})
-            seen.add(ref.get("id"))
-    incoming = []
-    for e in entries(episodes_dir, exclude=episode_id, limit=10_000):
-        if e["follows"] == episode_id:
-            incoming.append({"id": e["id"], "title": e["title"], "how": "", "kind": "follows"})
-        else:
-            how = next((r.get("how", "") for r in e["references"] if r.get("id") == episode_id), None)
-            if how is not None:
-                incoming.append({"id": e["id"], "title": e["title"], "how": how, "kind": "mentions"})
-    for link in outgoing:
-        target = _read(episodes_dir / link["id"] / "episode.json") if "/" not in link["id"] else None
-        link["title"] = (target or {}).get("title", "")
-    return {"outgoing": [o for o in outgoing if o["title"]], "incoming": incoming}

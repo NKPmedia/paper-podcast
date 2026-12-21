@@ -87,11 +87,14 @@ def _describe(entry: dict) -> tuple[str, str, str]:
         if tokens["total"]:
             parts.append(f"{fmt_tokens(tokens['total'])} Tokens")
         for key, label in (("candidates", "Kandidaten"), ("selected", "ausgewählt"), ("sources", "Quellen"),
-                           ("words", "Wörter"), ("questions", "Fragen")):
+                           ("words", "Wörter"), ("questions", "Fragen"),
+                           ("proposed", "Vorschläge"), ("planned", "Folgen geplant")):
             if entry.get(key) is not None:
                 parts.append(f"{entry[key]} {label}")
         if entry.get("skills_used"):
             parts.append("Skills: " + ", ".join(entry["skills_used"]))
+        if entry.get("tools_used"):
+            parts.append("Graph-Werkzeuge: " + ", ".join(entry["tools_used"]))
         detail = "\n".join(entry.get("problems") or [])
         title = f"Claude ({entry.get('model', '')}) · {stage}" + (f" · {step}" if step else "")
         return "claude", f"{title}: " + ", ".join(parts), detail
@@ -126,11 +129,13 @@ def _describe(entry: dict) -> tuple[str, str, str]:
         return ("warn" if removed else "info",
                 f"Quellen eingeschränkt auf {label}: {entry.get('kept', 0)} bleiben, {len(removed)} aussortiert",
                 "\n".join(removed))
-    if event == "series_plan":
-        text = (f"Reihe {'überarbeitet' if entry.get('revision') else 'geplant'}: „{entry.get('title', '')}“ mit "
-                f"{entry.get('parts', 0)} geplanten Teil(en)"
-                + (f" nach {entry['existing']} bestehenden" if entry.get("existing") else ""))
-        return "done", text, ""
+    if event == "neighbors":
+        files = sum(p.get("files", 0) for p in entry.get("parents") or [])
+        return "info", f"Wissen der Vorgänger-Folgen übernommen: {files} Datei(en) von {len(entry.get('parents') or [])} Folge(n)", ""
+    if event == "fallback_tags":
+        return "info", "Keine Tags von Claude – Schlüsselbegriffe als Tags gesetzt", ", ".join(entry.get("tags") or [])
+    if event == "graph_update_failed":
+        return "warn", "Graph konnte nicht aktualisiert werden", entry.get("error", "")
     if event == "scout_retry":
         return ("warn", f"Scout {entry.get('angle', '')} abgebrochen – neuer Versuch, sobald ein anderer Scout fertig "
                 f"ist (ab jetzt höchstens {entry.get('parallel', 1)} gleichzeitig)", entry.get("error", ""))
@@ -147,6 +152,13 @@ def _describe(entry: dict) -> tuple[str, str, str]:
         problems = list((entry.get("plot_errors") or {}).values()) + list(entry.get("latex_errors") or [])
         text = "Handout gesetzt" + (f" nach {len(problems)} Korrektur(en)" if problems else "")
         return ("warn" if problems else "info"), text, "\n\n".join(problems)
+    if event == "expand":
+        return "done", f"{entry.get('created', 0)} Vorschläge angelegt", ""
+    if event == "graph_plan":
+        text = f"Planung „{entry.get('title', '')}“: {entry.get('parts', 0)} Folgen geplant"
+        if entry.get("fixed"):
+            text += f", {entry['fixed']} schon vorhanden"
+        return "done", text, ""
     if event == "episode":
         return "done", f"Episode fertig: {_seconds(entry.get('duration_seconds'))} Audio", ""
     return "muted", str(event), ""

@@ -77,7 +77,7 @@ async def test_quota_falls_back_to_edge_for_whole_episode(settings, tmp_path):
     fallback = FakeTTS()
     tts = FallbackTTS(gemini, fallback)
     script = Script.model_validate(make_script(words_per_line=4))
-    clips = await tts.synthesize(script, tmp_path)
+    clips = await tts.synthesize(script, tmp_path / "out")
     assert tts.name == "fake" and "Kontingent" in tts.note
     assert fallback.calls == 1 and all(c.path.suffix == ".mp3" for c in clips)
     assert not list(tmp_path.glob("g_*.wav"))  # no mixed voices

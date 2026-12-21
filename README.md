@@ -4,9 +4,19 @@ A self-hosted server that turns a topic or paper description into a German or En
 two-person podcast (chosen per episode): Claude Code researches the topic on the web, writes a dialogue
 between a curious host and an expert, and a free online TTS speaks it.
 
-See [PLAN.md](PLAN.md) for the full design. The core pipeline, the handout, the
-password-protected web UI (installable on the phone as an app, with push notifications),
-the optional Telegram bot and the podcast feed are implemented.
+See [PLAN.md](PLAN.md) for the full design. Implemented so far:
+- the core pipeline and the handout;
+- the password-protected web UI, installable on the phone as an app, with push
+  notifications;
+- the knowledge graph of all episodes, with tags;
+- the podcast feed.
+
+> **Upgrading from a version with series ("Reihen"):** the first start of this
+> version deletes **all existing episodes, jobs and series**, irreversibly. It
+> writes the marker `/data/.graph-v1` so this happens only once. Settings, prompts,
+> skills, uploads, push subscriptions and the feed token stay. Back up
+> `/data/episodes` first if you want to keep the MP3s. The Telegram bot is gone;
+> stored Telegram settings are ignored.
 
 ## Prebuilt image (GitHub Actions)
 
@@ -80,7 +90,6 @@ Open the web UI. On the first visit a short **setup dialog** asks for:
 | Password | For the web UI |
 | Claude token | Run `claude setup-token` once on your own machine |
 | Podcast name, host and expert names | |
-| Telegram bot token (optional) | |
 | Allow plain-HTTP login | Only offered over HTTP; for testing without a proxy |
 
 **Where settings are stored:**
@@ -90,13 +99,12 @@ Open the web UI. On the first visit a short **setup dialog** asks for:
   prompts, skills and uploads.
 - The setup dialog asks only for the essentials.
 - Everything else is on the **Einstellungen** page, in sections: Podcast, Claude
-  (token and models), Stimmen, Audio, Telegram, Recherche limits, Zugang & Netzwerk,
+  (token and models), Stimmen, Audio, Recherche limits, Zugang & Netzwerk,
   and Passwort.
-- Changes apply immediately, and a Telegram change restarts the bot.
+- Changes apply immediately.
 - **Connection checks:** when the settings page opens, it checks in the background
   whether the Claude token works (one tiny request with the scout model), whether
-  the Gemini key and model are valid, whether the Telegram bot token works (and a
-  chat ID is set), and whether Edge TTS is reachable.
+  the Gemini key and model are valid, and whether Edge TTS is reachable.
   - Each section shows the result with a clear message.
   - Results are cached and re-checked when the relevant settings change, or via
     "Erneut prüfen".
@@ -117,14 +125,20 @@ finished audio as `episode.mp3`.
 | Page | What you can do |
 |---|---|
 | Episodes (start page) | The list of all episodes with live status, plus what is running right now. |
-| New episode (`/new`) | Start an episode: topic, length, research depth, language (German or English), extra wishes, and optional additions to prompt blocks or extra skills for this episode only. |
-| Episode | See live progress per stage, the research plan and how each paper was read. Play the episode with a chapter list and download the MP3. Read the script, research notes and sources. See the **Claude usage** (total tokens: input, output, cache reads and writes, plus the API-equivalent cost, and every call with model, turns and tokens) and the **process log** ("Ablauf": every stage, Claude call, download, retry and error with timestamps). See the research details: candidates, selection and which full texts were downloaded. Cancel, resume after an error, re-generate from a stage, or delete. |
+| New episode (`/new`) | Start an episode: topic, length, research depth, language (German or English), extra wishes, and optional additions to prompt blocks or extra skills for this episode only. **Anknüpfen an:** optionally one or more existing nodes it builds on, goes deeper into or broadens. |
+| Graph (`/graph`) | The knowledge graph of all episodes (see below). Pan and zoom, filter by tag (a tag includes its sub-tags), search, and a focus mode showing a node with its neighbours (`?focus=<node>`). Tapping a node opens a panel (a bottom sheet on the phone) with its tags, summary or goal, edges, options and all actions. "Gebiet planen" plans a new field. |
+| Tags (`/tags`) | The tag tree with counts and descriptions: rename, describe, move under another tag, merge or delete. A tag opens the graph filtered by it. |
+| Episode | **Im Graphen:** tags, parents, children and planned children (each planned child with its research depth and "Folge erstellen"), plus the actions Vertiefen, Erweitern and Reihe ab hier planen. Follow-up suggestions can be started right away or kept as planned nodes. See live progress per stage, the research plan and how each paper was read. Play the episode with a chapter list and download the MP3. Read the script, research notes and sources. See the **Claude usage** (total tokens: input, output, cache reads and writes, plus the API-equivalent cost, and every call with model, turns and tokens) and the **process log** ("Ablauf": every stage, Claude call, download, retry and error with timestamps). See the research details: candidates, selection and which full texts were downloaded. Cancel, resume after an error, re-generate from a stage, or delete. |
 | More (`/more`) | Turn push notifications on or off, see and remove registered devices, install the app, and reach prompts, skills, connections and settings. |
 | Prompts | Edit the prompt blocks with preview and syntax check, and reset them to the default. |
 | Skills | Choose which skills each stage uses. View the bundled skills; editing one creates your own copy, which you can reset later. Create new skills or import a `.zip`. |
 
 **Job handling:**
-- One job runs at a time; further jobs wait in a queue.
+- Episodes and planning jobs run one at a time; further jobs wait in a queue.
+- Expansions ("Vertiefen", "Erweitern") run in a second, quick lane. They never
+  wait behind a running episode, and at most one runs at a time.
+- **Einstellungen → Claude → Parallele Claude-Aufrufe** caps the Claude Code
+  processes of both lanes together.
 - After a restart, an interrupted job continues from its last finished step.
 
 **Security:**
@@ -137,13 +151,86 @@ finished audio as `episode.mp3`.
 - Push endpoints must be `https`; payloads are end-to-end encrypted (RFC 8291) and
   only contain the title, a short summary and a link. Dead subscriptions (404/410)
   are removed automatically.
-- Telegram: only chats listed in `TELEGRAM_ALLOWED_CHAT_IDS` are served. The bot
-  token is removed from Claude's environment like every other secret.
+
+## Knowledge graph
+
+All episodes hang in one big graph. There are no series any more: a "series" is
+simply a branch of the graph.
+
+**Nodes:**
+- A node is an episode (finished, queued, running or failed) or a **planned**
+  episode that does not exist yet.
+- A planned node keeps its own episode options: **research depth** (Schnell /
+  Normal / Gründlich), length, language, prior knowledge, handout, voice and
+  sources.
+- You can change these options per node at any time, and once more when you
+  produce the episode.
+
+**Edges:** directed, from the more basic node to the one that goes on from it. Each
+edge has a short reason. There are four kinds:
+
+| Kind | Meaning |
+|---|---|
+| baut auf | builds on |
+| vertieft | goes deeper into a sub-topic |
+| erweitert | broadens to a neighbouring topic |
+| erwähnt | the episode mentions an earlier one; set automatically from the script |
+
+The first three can never form a cycle.
+
+**Tags:**
+- There is one shared vocabulary, which can be hierarchical (e.g.
+  `Machine Learning › Reinforcement Learning › Continual RL`).
+- Claude manages it through its own tools: it searches, creates, renames, moves and
+  merges tags, and tags every episode and every planned node.
+- It reuses existing tags first. You can rename, move, merge and delete tags
+  yourself on the Tags page.
+
+**Growing the graph from a node:**
+- **Vertiefen** / **Erweitern** (quick, 1–3 minutes): Claude looks at the node, its
+  neighbours, the podcast memory and the tag tree, runs at most 3 web searches,
+  and proposes 3–5 planned nodes. You can give a hint and the number.
+- **Reihe ab hier planen** (thorough, 15–30 minutes): a deep overview research of
+  the field around the node. Then Claude plans a whole branch: parts with goals,
+  key points, sources, tags and what builds on what.
+  - You can revise the plan in your own words.
+  - Parts that were already produced stay fixed.
+  - **Neues Gebiet planen** does the same without a base node.
+- Produce a planned node, or **all planned nodes below one**. All planned nodes
+  below one are produced parents first, so every episode can use its finished
+  parents.
+
+**Episodes use their neighbours.** When an episode is made, it gets:
+- the **parents'** long summaries, key concepts and tags;
+- the parents' **research notes and papers**, copied to `neighbors/<node>/`. The
+  research builds on them instead of repeating them, and the script opens with a
+  short recap ("last time …");
+- the **siblings** (other children of the parents), in one line each, to avoid
+  overlap;
+- the **planned children**, so the episode does not pre-empt them; the closing
+  teaser points to the first one;
+- **graph tools** (search by text or tag, read any node's summary or research
+  notes, walk the neighbours), so Claude can look further than one step.
+
+A normal episode without a parent is still possible. Afterwards Claude tags it and
+links it to related nodes; you can remove those links.
+
+**Deleting and revising:**
+- Deleting an episode that others build on, or that came from a plan, keeps its
+  node as a planned node with the episode's options, so the branch stays
+  connected.
+- Revising a plan or retrying an expansion replaces only the proposed nodes you
+  have not built on. Nodes with your own edges or children stay.
+- A re-proposed node with the same title keeps the options and tags you gave the
+  old one.
+
+**Offline:** the graph libraries are bundled and cached by the app, but the graph
+data needs a connection.
 
 ## Phone app (PWA)
 
 The web UI is an installable web app and the main way to use Paper Podcast. On a
-phone it shows a tab bar at the bottom (Episoden · Neu · Reihen · Mehr).
+phone it shows a tab bar at the bottom (Episoden · Neu · Graph · Mehr).
 
 **Requirements:**
 - The server must be reached over **HTTPS** (e.g. behind a reverse proxy or a
@@ -160,9 +247,15 @@ phone it shows a tab bar at the bottom (Episoden · Neu · Reihen · Mehr).
   notifications on iOS need iOS 16.4 or newer and only work in the installed app.
 
 **Notifications:** Under **Mehr → Mitteilungen** each device can turn them on.
-You get one when Claude has questions about an episode, when an episode is
-finished, when a job fails, and when a series plan is ready. Tapping it opens the
-matching page. The VAPID key is generated once on first start and stored with the
+You get one when:
+- Claude has questions about an episode;
+- an episode is finished;
+- a job fails;
+- a plan is ready;
+- the proposals of an expansion are ready.
+
+Tapping it opens the matching page; plans and expansions open the graph, focused on
+the node. The VAPID key is generated once on first start and stored with the
 other secrets in the database; changing it invalidates all device subscriptions.
 
 **Player:** skip −15 s / +30 s, chapter jumps, playback speed, the last position
@@ -176,61 +269,6 @@ topic. Logging out deletes the cached pages and offline episodes on that device.
 
 **Icons:** generated from the podcast cover if one is uploaded, otherwise a
 default microphone icon.
-
-## Telegram bot
-
-The bot is optional; it can do everything the web app can do to generate
-episodes, but the web app is the main channel.
-
-**Setup:**
-1. Create a bot with [@BotFather](https://t.me/BotFather) and put its token into
-   the setup dialog or under **Einstellungen**.
-2. Leave the chat IDs empty. The bot starts immediately, without a restart.
-3. Write anything to your bot. It replies with your chat ID.
-4. Enter that ID under **Einstellungen → Telegram → Erlaubte Chat-IDs**. From then on
-   the bot ignores every other chat.
-
-The bot uses long polling, so it needs no inbound port or webhook.
-
-The bot can do everything the web UI can do to make episodes and series.
-
-| Command | What it does |
-|---|---|
-| any text, or `/neu <Thema>` | Starts a new episode. Buttons for length, research depth, handout, clarifying questions, sources, language and voice, then **▶ Starten**. **⚙️ Mehr Optionen** adds prior knowledge (Vorwissen), extra wishes, changing the topic, the series the episode joins (or a new one), the episode it builds on, prompt additions for this episode, and extra skills. If Claude has questions, the bot asks them one at a time. |
-| `/aktuell` | Live status of running or waiting jobs, including series plannings. While something is running, you get a **▶ Senden** button for the newest episode instead of the whole episode again. |
-| `/liste` | The last 10 episodes; tap a number to receive one. Episodes that did not finish come with a **🔁** resume button and **🗑** to delete them. (`/folge <Nr>` still works.) |
-| `/reihen` | All series. Open one to see its parts and the planned parts, then create one planned part or all of them, remove planned parts, add your own episode as the next part, change the plan in your own words, let Claude plan the continuation, edit the title and common thread, or dissolve the series. |
-| `/planen <Ziel>` | Let Claude plan a new series: number of new parts (or Claude decides), title, and the options for its episodes (length, research depth, language, prior knowledge, handout, sources, voice). The bot follows the planning and sends the plan when it is done. |
-| `/status` | The queue. |
-| `/abbrechen` | Cancel the running job, after a confirmation. |
-
-When the bot asks for text (wishes, a prompt addition, a title, a plan change …),
-just send it as a message; **↩ Zurück** or **✖ Abbrechen** withdraws the question.
-Send `-` to clear a value.
-
-**While an episode runs:**
-- The bot edits one status message as the stages advance, e.g.
-  ✓ Recherche · ▶ **Skript** · Sprache · Audio. For a part of a series it also shows
-  which part it is.
-- The message has an **✖ Abbrechen** button, which asks for confirmation first.
-- When the episode is done, the MP3 arrives as an audio message with title and
-  summary, followed by chapters and sources. That message has four buttons:
-  - **💡 Folgeideen:** Claude's follow-up suggestions. Tapping one opens a new episode
-    with the same options that builds on this one and continues its series; you can
-    change everything before the start. Or give your own topic.
-  - **📚 Reihe:** add the episode to a series, start a new series with it, move it
-    earlier or later, or take it out.
-  - **🔄 Neu erzeugen:** re-run from a chosen step (e.g. "ab Skript" writes the
-    dialogue again without new research).
-  - **🗑 Löschen**, after a confirmation.
-- If a job fails, the message names the step that failed and shows a **🔁 Fortsetzen** button, which resumes at that step, and **🔄 Ab Schritt …**.
-
-**Episodes started from the web UI** are announced and delivered the same way
-unless `TELEGRAM_NOTIFY_ALL=false`.
-
-**Size limit:** Telegram bots can upload at most 50 MB, which is well above a
-25-minute episode. For larger files, point `TELEGRAM_API_BASE_URL` at a
-self-hosted Bot API server.
 
 ## Podcast feed
 
@@ -276,6 +314,7 @@ docker compose exec app python -m app.cli skills    # list skills
 | handout (optional) | Claude writes the handout body in **LaTeX**, with properly typeset formulas, tables and a glossary, plus matplotlib code for 1–3 figures. Our code renders the figures as vector PDFs in a sandbox and compiles the document with **pdflatex** under a fixed preamble. If compilation fails, Claude gets the error log and up to two repair rounds. Everything the script points to ("steht im Handout") is included | `handout/` (incl. `handout.tex`), `handout.pdf` |
 | tts | **Gemini** multi-speaker TTS (one request per chapter, both voices in one natural take) when `GEMINI_API_KEY` is set. When its free quota runs out, it switches to **Edge TTS** for the whole episode, so voices are never mixed. Without a key it uses Edge TTS: one clip per line, free, no key. Finished clips are reused on resume. | `clips/` |
 | audio | Clips joined with pauses, optional intro/outro, loudness normalized to -16 LUFS, MP3 with ID3 tags and chapters | `episode.mp3`, `episode.json` |
+| memory | Claude summarizes the episode (a one-line mini summary for every later prompt, a longer reference summary for referring back), suggests follow-ups, **tags** it with its tag tools and **links** it to up to 3 related nodes. Script references to earlier episodes become "erwähnt" edges. Failures here never fail the episode | `memory.json`, tags and edges in the graph |
 
 **Clarifying questions.** Before the research starts, the main model looks at the
 topic (with up to 3 quick web searches) and decides whether it is clear. If it is not
@@ -284,13 +323,11 @@ audience), it asks **up to 10 questions**, each with 2–5 premade answers and, 
 makes sense, a free-text answer. The episode then pauses with status **Rückfragen**:
 - **Web UI:** the episode page shows the questions as a form. "Ohne Antworten weiter"
   lets Claude decide on its own.
-- **Telegram:** the bot asks the questions one at a time with answer buttons; type a
-  message to answer in your own words. "Überspringen" leaves a question to Claude.
 - **CLI (`new`, `resume`):** the questions are asked in the terminal.
 
 The answers go into every later Claude call (scouts, selection, reading, script) and
 are shown on the episode page. A clear topic gets no questions. Switch this off per
-episode with "Rückfragen erlauben" (web), the ❓ button (Telegram) or
+episode with "Rückfragen erlauben" (web) or
 `--no-questions` (CLI). Everything is stored in `clarify.json`.
 
 Research depth sets the effort (`PROFILES` in `app/pipeline/research.py`):

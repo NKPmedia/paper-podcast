@@ -1,0 +1,44 @@
+{# The panel of one node on the graph page: fetched as a fragment each time a node is tapped. #}
+{% import "_graph_macros.html" as g with context %}
+{% set n = view.n %}
+<div class="panel-body" data-panel-node="{{ n.id }}" data-node-status="{{ n.status }}">
+  <h2>{{ n.title }}</h2>
+  <p class="panel-badges">
+    {{ g.status_badge(n.status) }}
+    {% if view.options %}<span class="badge">{{ g.option_summary(view.options) }}</span>{% endif %}
+  </p>
+  {{ g.job_lines(view) }}
+  <p class="panel-links">
+    {% if n.job_id %}<a class="button primary" href="/episodes/{{ n.job_id }}">Zur Folge</a>{% endif %}
+    <a class="button" href="/graph?focus={{ n.id }}" data-focus-node="{{ n.id }}">Nur Umgebung zeigen</a>
+  </p>
+  {{ g.description(view) }}
+  {% if n.origin %}<p class="hint">Vorgeschlagen im <a href="/episodes/{{ n.origin }}">Auftrag</a>.</p>{% endif %}
+
+  <h3>Tags</h3>
+  {{ g.tag_editor(view) }}
+
+  <h3>Aktionen</h3>
+  {% if not n.job_id %}
+  <div class="actions stacked">
+    {{ g.create_form(n, view.options) }}
+    {{ g.create_all_form(view) }}
+  </div>
+  {% else %}
+  <div class="actions stacked">
+    <a class="button" href="/new?parent={{ n.id }}&amp;kind=builds_on">Neue Folge, die hier anknüpft</a>
+    {{ g.create_all_form(view) }}
+  </div>
+  {% endif %}
+  {{ g.expand_actions(view) }}
+
+  <h3>Verbindungen</h3>
+  {{ g.edge_list(view) }}
+  {{ g.edge_add(view) }}
+
+  {% if not n.job_id %}
+  <h3>Bearbeiten</h3>
+  <details class="action-form"><summary>Titel, Thema, Ziel und Optionen</summary>{{ g.planned_form(view) }}</details>
+  <div class="actions stacked">{{ g.remove_form(view) }}</div>
+  {% endif %}
+</div>

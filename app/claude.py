@@ -10,8 +10,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import inspect
 import re
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -136,6 +138,31 @@ def claude_auth_configured() -> bool:
     return (config_dir / ".credentials.json").exists()
 
 
+class ToolError(Exception):
+    """Raised by a custom tool handler; the message goes back to Claude as a tool error."""
+
+
+TOOL_SERVER = "podcast"  # custom tools appear to Claude as mcp__podcast__<name>
+
+
+@dataclass
+class ToolSpec:
+    """A custom tool Claude may call during one ``ClaudeCall`` (served in-process over MCP)."""
+
+    name: str  # e.g. "search_tags"
+    description: str
+    input_schema: dict  # JSON schema of the arguments (type: object)
+    handler: Callable[[dict], Awaitable[str] | str]  # returns the text Claude sees
+
+
+async def run_tool(spec: ToolSpec, args: dict) -> str:
+    """Call a handler (sync or async); ToolError and other exceptions propagate."""
+    result = spec.handler(args or {})
+    if inspect.isawaitable(result):
+        result = await result
+    return str(result)
+
+
 @dataclass
 class ClaudeCall:
     prompt: str
@@ -149,6 +176,7 @@ class ClaudeCall:
     resume: str | None = None  # session id to continue
     label: str = ""  # names the call in error messages, e.g. "Scout „Kritik“" or "Skript"
     retry: bool = True  # retry transient failures after a pause (off for quick checks)
+    custom_tools: list[ToolSpec] = field(default_factory=list)  # served as mcp__podcast__<name>
 
 
 @dataclass
@@ -159,6 +187,7 @@ class ClaudeResult:
     cost_usd: float | None
     num_turns: int
     skills_used: list[str]
+    tools_used: list[str] = field(default_factory=list)  # custom tool names, in order of first use
     # Token usage summed over all turns and models: input, output, cache_read, cache_write.
     tokens: dict[str, int] = field(default_factory=dict)
 
@@ -172,15 +201,62 @@ def scrubbed_env() -> dict[str, str]:
     return {name: "" for name in SECRET_ENV_VARS if name in os.environ}
 
 
+def build_sdk_tools(specs: list[ToolSpec]) -> list:
+    """ToolSpecs as SDK MCP tools. A failing handler (ToolError or any exception) becomes a tool
+    result with ``is_error`` so Claude can react; it never crashes the call."""
+    from claude_agent_sdk import tool
+
+    def wrap(spec: ToolSpec):
+        async def handler(args: dict) -> dict:
+            try:
+                text = await run_tool(spec, args)
+                return {"content": [{"type": "text", "text": text}]}
+            except ToolError as exc:
+                return {"content": [{"type": "text", "text": str(exc)}], "is_error": True}
+            except Exception as exc:  # a bug in a handler must not end the Claude call
+                log.exception("custom tool %s failed", spec.name)
+                return {"content": [{"type": "text", "text": f"Tool failed: {type(exc).__name__}: {exc}"}],
+                        "is_error": True}
+
+        return tool(spec.name, spec.description, spec.input_schema)(handler)
+
+    return [wrap(spec) for spec in specs]
+
+
+_slots: dict[tuple[int, int], asyncio.Semaphore] = {}
+
+
+def _shared_slots(limit: int) -> asyncio.Semaphore:
+    """One semaphore per event loop and limit, shared by every runner with that limit.
+
+    The worker runs two lanes at once (episodes and plans; quick expansions), each spawning Claude Code
+    processes of ~300–500 MB. The setting ``claude_max_parallel`` caps them all together, not per job.
+    """
+    key = (id(asyncio.get_running_loop()), limit)
+    if key not in _slots:
+        _slots[key] = asyncio.Semaphore(limit)
+    return _slots[key]
+
+
 class AgentSDKRunner:
     # Pauses before retrying a transient failure (rate limit, overload, network, crash).
     RETRY_DELAYS = (30, 90)
+
+    def __init__(self, max_parallel: int | None = None):
+        # At most this many calls run at once across all runners with the same limit (None: no limit).
+        self.max_parallel = max(1, max_parallel) if max_parallel else None
+
+    async def _run_limited(self, call: ClaudeCall) -> ClaudeResult:
+        if self.max_parallel is None:
+            return await self._run_once(call)
+        async with _shared_slots(self.max_parallel):  # held while Claude Code runs, not during retry pauses
+            return await self._run_once(call)
 
     async def run(self, call: ClaudeCall) -> ClaudeResult:
         notes = []
         for attempt in range(len(self.RETRY_DELAYS) + 1):
             try:
-                return await self._run_once(call)
+                return await self._run_limited(call)
             except ClaudeError as exc:
                 if not (exc.transient and call.retry) or attempt == len(self.RETRY_DELAYS):
                     if notes:
@@ -210,10 +286,22 @@ class AgentSDKRunner:
         tools = list(call.tools)
         if call.skills and "Skill" not in tools:
             tools.append("Skill")
+        # Custom tools (see claude_agent_sdk.create_sdk_mcp_server): ``tools=`` only selects the *built-in*
+        # tools, it does not hide MCP tools, so the in-process "podcast" server is offered next to them
+        # (``tools=[]`` plus an MCP server works). Under permission_mode="dontAsk" anything not listed in
+        # ``allowed_tools`` is denied, so each tool is allowed by its full name mcp__podcast__<name>.
+        mcp_servers = {}
+        allowed = [t for t in tools if t != "Skill"]
+        if call.custom_tools:
+            from claude_agent_sdk import create_sdk_mcp_server
+
+            mcp_servers[TOOL_SERVER] = create_sdk_mcp_server(TOOL_SERVER, tools=build_sdk_tools(call.custom_tools))
+            allowed += [f"mcp__{TOOL_SERVER}__{t.name}" for t in call.custom_tools]
         options = ClaudeAgentOptions(
             cwd=str(call.cwd),
             tools=tools,
-            allowed_tools=[t for t in tools if t != "Skill"],
+            allowed_tools=allowed,
+            mcp_servers=mcp_servers,
             skills=call.skills or [],
             setting_sources=["project"],
             permission_mode="dontAsk",
@@ -228,6 +316,8 @@ class AgentSDKRunner:
 
         result: ResultMessage | None = None
         skills_used: list[str] = []
+        tools_used: list[str] = []
+        prefix = f"mcp__{TOOL_SERVER}__"
         try:
             async for message in query(prompt=call.prompt, options=options):
                 if isinstance(message, AssistantMessage):
@@ -237,6 +327,8 @@ class AgentSDKRunner:
                             skill = str(block.input.get("skill", "")) if block.name == "Skill" else ""
                             if skill and skill not in skills_used:
                                 skills_used.append(skill)
+                            if block.name.startswith(prefix) and block.name[len(prefix):] not in tools_used:
+                                tools_used.append(block.name[len(prefix):])
                 elif isinstance(message, ResultMessage):
                     result = message
         except ClaudeError:
@@ -264,6 +356,7 @@ class AgentSDKRunner:
             cost_usd=result.total_cost_usd,
             num_turns=result.num_turns,
             skills_used=skills_used,
+            tools_used=tools_used,
             tokens=token_usage(result.model_usage, result.usage),
         )
 

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ job.display_title }} · {{ settings.podcast_name }}{% endblock %}
+{% block head %}<script src="/static/nodes.js" defer></script>{% endblock %}
 {% block content %}
 <section class="card" data-episode-status="/episodes/{{ job.id }}/status.json" data-status="{{ job.status }}">
   <p class="muted"><a href="/">← Alle Episoden</a></p>
@@ -21,7 +22,7 @@
 
   {% if job.active %}
   <p class="progress" data-field="message" aria-live="polite">{{ job.message or "Wartet auf den Start …" }}</p>
-  <p class="hint">{% if job.status == "running" and job.started_at %}<span data-elapsed="{{ job.started_at }}">läuft seit …</span> · {% endif %}Eine Episode dauert meist 10–40 Minuten. Du kannst die App schließen – die Folge wird auf dem Server fertig, und mit eingeschalteten <a href="/more#mitteilungen">Mitteilungen</a> meldet sich die App, sobald sie da ist oder Claude Rückfragen hat{% if telegram_enabled %} (Telegram ebenso){% endif %}.</p>
+  <p class="hint">{% if job.status == "running" and job.started_at %}<span data-elapsed="{{ job.started_at }}">läuft seit …</span> · {% endif %}Eine Episode dauert meist 10–40 Minuten. Du kannst die App schließen – die Folge wird auf dem Server fertig, und mit eingeschalteten <a href="/more#mitteilungen">Mitteilungen</a> meldet sich die App, sobald sie da ist oder Claude Rückfragen hat.</p>
   <div class="actions">
     <form method="post" action="/episodes/{{ job.id }}/cancel" data-confirm="Episode wirklich abbrechen? Bereits fertige Schritte bleiben erhalten und können später fortgesetzt werden."><input type="hidden" name="csrf" value="{{ csrf }}"><button>Abbrechen</button></form>
   </div>
@@ -67,16 +68,9 @@
   {% endif %}
 </section>
 
-{% if planned_series %}
-<section class="card">
-  <h2>Reihenplanung</h2>
-  <p>Diese Recherche ist die Grundlage der Reihe <a href="/series#{{ planned_series.id }}">{{ planned_series.title }}</a>.{% if job.status == "done" %} Den Plan, die geplanten Folgen und „Planung anpassen“ findest du dort.{% endif %}</p>
-</section>
-{% endif %}
-
 {% if episode and not job.active %}
 <section class="card player" data-player data-episode-id="{{ job.id }}" data-title="{{ episode.title }}"
-         data-artist="{{ settings.podcast_name }}"{% if series %} data-album="{{ series[0].title }}"{% endif %}
+         data-artist="{{ settings.podcast_name }}"
          data-chapters='{{ episode.chapters | map(attribute="start_ms") | list | tojson }}'
          data-chapter-titles='{{ episode.chapters | map(attribute="title") | list | tojson }}'>
   <audio controls preload="metadata" src="/episodes/{{ job.id }}/audio" id="player"></audio>
@@ -105,13 +99,14 @@
 {% if memory and memory.follow_ups %}
 <section class="card">
   <h2>Wie geht's weiter?</h2>
-  <p class="hint">Vorschläge für Folgeepisoden. Sie knüpfen an diese Folge an und übernehmen Länge, Recherche-Tiefe, Sprache, Vorwissen und Handout{% if series %}; „Folge erstellen“ setzt die Reihe „{{ series[0].title }}“ fort{% endif %}.</p>
+  <p class="hint">Vorschläge für Folgeepisoden. Sie knüpfen an diese Folge an und übernehmen Länge, Recherche-Tiefe, Sprache, Vorwissen und Handout. <b>Starten</b> erstellt die Folge sofort, <b>Als geplant übernehmen</b> merkt sie als geplanten Knoten im Graphen vor.</p>
   <ol class="follow-ups">
     {% for f in memory.follow_ups %}
     <li><strong>{{ f.title }}</strong><br><span class="muted">{{ f.why }}</span>
       <div class="actions">
-        <form method="post" action="/episodes/{{ job.id }}/follow-ups/{{ loop.index0 }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">Folge erstellen</button></form>
-        <a href="/new?topic={{ f.topic | urlencode }}&amp;follows={{ job.id | urlencode }}{% if series %}&amp;series={{ series[0].id }}{% endif %}">Anpassen …</a>
+        <form method="post" action="/episodes/{{ job.id }}/follow-ups/{{ loop.index0 }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">Starten</button></form>
+        {% if node %}<form method="post" action="/episodes/{{ job.id }}/follow-ups/{{ loop.index0 }}/plan"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Als geplant übernehmen</button></form>{% endif %}
+        {% if node %}<a href="/new?topic={{ f.topic | urlencode }}&amp;parent={{ node.id | urlencode }}&amp;kind=builds_on">Anpassen …</a>{% endif %}
       </div></li>
     {% endfor %}
   </ol>
@@ -123,53 +118,67 @@
   <form method="post" action="/episodes/{{ job.id }}/retry"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="from_stage" value="memory"><button>Jetzt erzeugen</button></form>
 </section>
 {% endif %}
-{% if links.outgoing or links.incoming or (memory and memory.key_concepts) %}
-<section class="card">
-  <h2>Verknüpfte Folgen</h2>
-  {% if links.outgoing %}
-  <p><strong>Baut auf auf</strong></p>
-  <ul>{% for l in links.outgoing %}<li><a href="/episodes/{{ l.id }}">{{ l.title }}</a>{% if l.kind == "follows" %} <span class="badge">Fortsetzung</span>{% endif %}{% if l.how %}<br><span class="muted">{{ l.how }}</span>{% endif %}</li>{% endfor %}</ul>
-  {% endif %}
-  {% if links.incoming %}
-  <p><strong>Später aufgegriffen in</strong></p>
-  <ul>{% for l in links.incoming %}<li><a href="/episodes/{{ l.id }}">{{ l.title }}</a>{% if l.kind == "follows" %} <span class="badge">Fortsetzung</span>{% endif %}{% if l.how %}<br><span class="muted">{{ l.how }}</span>{% endif %}</li>{% endfor %}</ul>
-  {% endif %}
-  {% if memory and memory.key_concepts %}<p class="hint">Schlüsselbegriffe: {{ memory.key_concepts | join(" · ") }}</p>{% endif %}
-</section>
-{% endif %}
 {% endif %}
 
-{% if series %}
-<section class="card">
-  <h2>Reihe: {{ series[0].title }} · Teil {{ series[1] }} von {{ series_parts | length }}</h2>
-  {% if series[0].arc %}<p class="muted">{{ series[0].arc }}</p>{% endif %}
-  <ol class="series-parts">
-    {% for part_id, part_job in series_parts %}
-    <li>{% if part_id == job.id %}<strong>{{ job.display_title }}</strong>{% else %}<a href="/episodes/{{ part_id }}">{{ part_job.display_title if part_job else part_id }}</a>{% if part_job and part_job.active %} <span class="badge {{ part_job.status }}">{{ status_labels[part_job.status] }}</span>{% endif %}{% endif %}</li>
-    {% endfor %}
-  </ol>
-  <div class="actions">
-    {% for action, label in (("up", "↑ Früher einordnen"), ("down", "↓ Später einordnen"), ("remove", "Aus der Reihe nehmen")) %}
-    <form method="post" action="/episodes/{{ job.id }}/series"><input type="hidden" name="csrf" value="{{ csrf }}"><button name="action" value="{{ action }}">{{ label }}</button></form>
-    {% endfor %}
-    <a href="/new?series={{ series[0].id }}">Nächsten Teil erstellen …</a>
+{% if node %}
+{% import "_graph_macros.html" as g with context %}
+{% set view = node_view(node) %}
+{% set here = "/episodes/" ~ job.id %}
+<section class="card graph-section" id="im-graphen">
+  <div class="page-head">
+    <h2>Im Graphen</h2>
+    <a class="button" href="/graph?focus={{ node.id }}">Im Graphen zeigen</a>
   </div>
+  {{ g.job_lines(view) }}
+  <h3>Tags</h3>
+  {{ g.tag_editor(view, here) }}
+  {% if memory and memory.key_concepts %}<p class="hint">Schlüsselbegriffe: {{ memory.key_concepts | join(" · ") }}</p>{% endif %}
+
+  {% if view.parents %}
+  <h3>Baut auf</h3>
+  <ul class="edge-list">
+    {% for e in view.parents %}
+    <li><span class="edge-kind kind-{{ e.kind }}">{{ edge_labels[e.kind] }}</span>
+      <a href="{% if e.job_id %}/episodes/{{ e.job_id }}{% else %}/graph?focus={{ e.id }}{% endif %}">{{ e.title }}</a> {{ g.status_badge(e.status) }}{% if e.why %}<br><span class="muted">{{ e.why }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% set finished_children = view.children | rejectattr("status", "equalto", "planned") | list %}
+  {% if finished_children %}
+  <h3>Darauf aufbauend</h3>
+  <ul class="edge-list">
+    {% for e in finished_children %}
+    <li><a href="{% if e.job_id %}/episodes/{{ e.job_id }}{% else %}/graph?focus={{ e.id }}{% endif %}">{{ e.title }}</a> {{ g.status_badge(e.status) }} <span class="edge-kind kind-{{ e.kind }}">{{ edge_labels[e.kind] }} diese Folge</span>{% if e.why %}<br><span class="muted">{{ e.why }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if view.planned_children %}
+  <h3>Geplante Folgen</h3>
+  <ul class="planned-list">
+    {% for e in view.planned_children %}
+    <li>
+      <a href="/graph?focus={{ e.id }}"><strong>{{ e.title }}</strong></a> {{ g.status_badge("planned") }} <span class="edge-kind kind-{{ e.kind }}">{{ edge_labels[e.kind] }} diese Folge</span>
+      {% if e.goal %}<br><span class="muted">{{ e.goal }}</span>{% endif %}
+      <br><span class="hint">{{ g.option_summary(e.options) }}</span>
+      {{ g.create_form(e, e.options, here) }}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if not view.parents and not view.children %}<p class="hint">Diese Folge hängt noch an keinem anderen Knoten.</p>{% endif %}
+
+  <h3>Weiter ausbauen</h3>
+  <div class="actions stacked">
+    <a class="button" href="/new?parent={{ node.id }}&kind=builds_on">Neue Folge, die hier anknüpft</a>
+    {{ g.create_all_form(view, here) }}
+  </div>
+  {{ g.expand_actions(view) }}
+  <details class="action-form">
+    <summary>Verbindungen bearbeiten</summary>
+    {{ g.edge_list(view, here) }}
+    {{ g.edge_add(view, here) }}
+  </details>
 </section>
-{% elif episode and not job.active %}
-<details class="card">
-  <summary><h2>Zu einer Reihe hinzufügen</h2></summary>
-  <p class="hint">In einer Reihe beginnt jeder Teil mit einem kurzen „Was bisher geschah“, folgt einem roten Faden und endet mit einem Ausblick auf den nächsten Teil.</p>
-  <form method="post" action="/episodes/{{ job.id }}/series">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label>Reihe
-      <select name="series">{% for s in all_series %}<option value="{{ s.id }}">{{ s.title }} (als Teil {{ s.episodes | length + 1 }})</option>{% endfor %}<option value="new" {% if not all_series %}selected{% endif %}>Neue Reihe, beginnend mit dieser Folge</option></select>
-    </label>
-    <label>Titel der neuen Reihe <input name="title" maxlength="120" value="{{ job.display_title }}"></label>
-    <label>Roter Faden <span class="hint">optional – worauf die Reihe hinausläuft, z.B. „Von den Grundlagen bis zum Stand der Forschung bei …“</span>
-      <textarea name="arc" rows="2" maxlength="3000"></textarea></label>
-    <button>Hinzufügen</button>
-  </form>
-</details>
 {% endif %}
 
 {% if tokens.calls or claude_calls %}

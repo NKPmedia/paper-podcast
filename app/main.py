@@ -1,4 +1,4 @@
-"""Server entry point: web UI, background worker and Telegram bot."""
+"""Server entry point: web UI and background worker."""
 
 from __future__ import annotations
 

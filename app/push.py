@@ -11,7 +11,7 @@ Subscriptions live in ``<data>/push_subscriptions.json``. A push service answeri
 removed then.
 
 ``PushNotifier`` is a job listener: it announces clarifying questions, finished
-episodes and series plans, and failures.
+episodes, finished plans and expansions (they open the graph at the new nodes), and failures.
 """
 
 from __future__ import annotations
@@ -246,16 +246,15 @@ def _clip(text: str) -> str:
 class PushNotifier:
     """Tells every subscribed device when an episode needs answers, is done, or failed."""
 
-    def __init__(self, push: PushService, service, series_store, background: bool = True):
+    def __init__(self, push: PushService, service, background: bool = True):
         self.push = push
         self.service = service
-        self.series_store = series_store
         self.background = background
         self._tasks: set[asyncio.Task] = set()
 
     def message(self, job, event: str) -> dict | None:
         from app.errors import split_error
-        from app.pipeline import clarify, series_plan
+        from app.pipeline import clarify
 
         if job is None:
             return None
@@ -271,16 +270,8 @@ class PushNotifier:
                     "body": split_error(job.error)[0] + " – Tippe, um fortzusetzen."}
         if event != "done":
             return None
-        if job.kind == "series_plan":
-            try:
-                series_id = series_plan.load_request(job_dir).get("series_id", "")
-            except (OSError, ValueError):
-                series_id = ""
-            series = self.series_store.get(series_id) if series_id else None
-            planned = len(((series or {}).get("plan") or {}).get("items") or [])
-            return {"title": f"🧠 Reihe geplant: {title}", "tag": job.id,
-                    "url": f"/series#{series_id}" if series else "/series",
-                    "body": f"{planned} neue Folge(n) geplant. Sieh dir den Plan an und lege die Folgen an."}
+        if job.kind in ("plan", "expand"):
+            return self._graph_message(job)
         try:
             episode = json.loads((job_dir / "episode.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -288,6 +279,23 @@ class PushNotifier:
         minutes = (job.duration_s or 0) // 60
         return {"title": f"🎧 Neue Folge: {title}", "url": url, "tag": job.id,
                 "body": (f"{minutes} min · " if minutes else "") + (episode.get("summary") or "Jetzt anhören.")}
+
+    def _graph_message(self, job) -> dict | None:
+        """A finished plan or expansion; tapping it opens the graph at the base node (or the first new one)."""
+        try:
+            result = self.service.result(job.id) or {}
+        except (OSError, ValueError):
+            return None
+        proposed = result.get("parts" if job.kind == "plan" else "nodes", [])
+        focus = result.get("base_node_id" if job.kind == "plan" else "node_id") or \
+            next((p["node_id"] for p in proposed if p.get("node_id")), "")
+        url = f"/graph?focus={focus}" if focus else "/graph"
+        if job.kind == "plan":
+            return {"title": f"🗺️ Planung fertig: {job.display_title}", "url": url, "tag": job.id,
+                    "body": f"{len(proposed)} Folgen geplant. Tippe, um sie im Graphen zu sehen."}
+        base = self.service.graph.get(focus) if focus else None
+        return {"title": f"🧭 {len(proposed)} Vorschläge für {(base or {}).get('title') or job.display_title}",
+                "url": url, "tag": job.id, "body": result.get("rationale") or "Tippe, um sie im Graphen zu sehen."}
 
     async def job_event(self, job, event: str) -> None:
         message = self.message(job, event)

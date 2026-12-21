@@ -44,43 +44,34 @@ Each file holds a paper's main text (reference lists removed); an appendix, if a
   {{ p.note }}{% endif %}
 {% endfor %}
 Look things up there with the Read tool instead of inventing details: when a chapter needs more depth, when you want a concrete example or number more precisely, or while fact-checking. The locations in the notes (e.g. `papers/….md:210-245`) tell you where to read; use `offset` and `limit` instead of reading whole files.
-{% endif %}{% if follows %}
-# This episode continues an earlier one
+{% endif %}{% if graph.parents or graph.siblings or graph.children or graph.planned_children or graph.own %}
+# This episode in the podcast's knowledge graph
 
-The listener asked for this episode as a follow-up to "{{ follows.title }}" ({{ follows.date }}). What that episode covered:
-
-{{ follows.reference }}
-
-Build on it: early in the opening, connect to it in one or two sentences ("last time we talked about …"), so that regular listeners feel the thread and new listeners are not lost. {% if audience == "newcomer" %}Still explain everything this episode needs, because the listener may not have heard it{% else %}Do not explain again at length what it already explained; a short reminder of the key idea is enough, then go further{% endif %}. List it in `episode_references`.
-{% endif %}{% if series %}
-# This episode is part {{ series.part }} of the series "{{ series.title }}"
-{% if series.arc %}
-The common thread of the series:
-
-{{ series.arc }}
-{% endif %}{% if series.earlier %}
-The earlier parts, in order:
-
-{% for e in series.earlier %}{{ loop.index }}. `{{ e.id }}` · {{ e.title }}: {{ e.mini }}
-{% endfor %}
-What the part right before this one covered:
-
-{{ series.previous.reference }}
-{% endif %}
-- {% if series.earlier %}**Open with "previously on"**: right after the welcome, {{ host_name }} and {{ expert_name }} recap in about 30 to 60 seconds of dialogue what the series has covered so far, focused on what this part builds on, and say how this part continues the thread. Call back an analogy from an earlier part where it fits.{% else %}This is the first part: in the opening, say briefly that a series starts here and what it will be about.{% endif %}
-- Keep this part a step along the common thread: it should feel like a chapter of the series, not a standalone episode that happens to share a topic.
-- **Close with a teaser**: one or two sentences on where the series goes next{% if series.planned_after %} (the next part is already planned, so keep it general){% endif %}.
-- List every earlier part the dialogue refers to in `episode_references`.
-{% if series.planned %}
-This part's role in the series plan. Goal: {{ series.planned.goal }}{% if series.planned.covers %}
+The podcast's episodes form a graph: an edge says that a later episode builds on, deepens or broadens an earlier one.
+{% if graph.own %}
+This episode is a planned node. Its goal: {{ graph.own.goal }}{% if graph.own.covers %}
 It covers:
-{% for c in series.planned.covers %}- {{ c }}
-{% endfor %}{% endif %}
-{% endif %}{% if series.upcoming %}
-Planned later parts (do not cover their content in depth here; a short pointer is enough, so they stay worth listening to):
-{% for ep in series.upcoming %}- {{ ep.title }}: {{ ep.goal }}
-{% endfor %}The closing teaser points to the next planned part, "{{ series.upcoming[0].title }}".
-{% endif %}{% endif %}{% if library %}
+{% for c in graph.own.covers %}- {{ c }}
+{% endfor %}{% endif %}{% endif %}{% if graph.parents %}
+{% include "graph_parents.md.j2" %}
+- **Open with a short recap that connects to the parents**: right after the welcome, {{ host_name }} and {{ expert_name }} recap in about 30 to 60 seconds of dialogue what the parent episode(s) covered, focused on what this episode builds on, and say how this one continues the thread. Use the title or topic of a parent in words ("in our episode on …", "last time …"), never its ID. Call back an analogy a parent used where it fits (its reference summary tells which). With several parents, recap the closest one and mention the others in a clause.
+- {% if audience == "newcomer" %}The listener may not have heard the parents: still explain everything this episode needs, the parents are only pointers.{% else %}Do not explain again at length what the parents already explained; a short reminder of the key idea is enough, then go further.{% endif %}
+- **Build on the parents instead of repeating them.** Where the edge says *deepens*, spend the time on the detail the parent skipped; where it says *broadens*, use the parent's concepts as known and move to the neighbouring topic.
+- List every parent the dialogue refers to in `episode_references`. Their IDs: {% for p in graph.parents if p.finished %}`{{ p.job_id }}` ({{ p.title }}){% if not loop.last %}, {% endif %}{% endfor %}.
+- The parents' research notes and papers are in the working directory (paths above); Read them when you need a detail or want to check a claim.
+{% endif %}{% if graph.siblings %}
+Other episodes branch off from the same parents. Avoid overlapping with them; where they touch this topic a pointer is enough:
+{% for e in graph.siblings %}- {{ e.title }}: {{ e.mini }}
+{% endfor %}{% endif %}{% if graph.children %}
+Episodes that already build on this one (do not cover their ground):
+{% for e in graph.children %}- {{ e.title }}: {{ e.mini }}
+{% endfor %}{% endif %}{% if graph.planned_children %}
+Episodes planned to build on this one. Do not cover their content in depth here; a short pointer is enough, so they stay worth listening to:
+{% for c in graph.planned_children %}- {{ c.title }}: {{ c.goal }}
+{% endfor %}**Close with a teaser** that points to the first of them, "{{ graph.planned_children[0].title }}": one or two sentences on what comes next.
+{% endif %}
+You can look around the graph with the read-only tools `graph_search`, `graph_node`, `graph_neighbors`, `graph_research` and `list_tags` (other episodes, their summaries and research notes, the tag tree), e.g. to check what a neighbour said before you refer to it.
+{% endif %}{% if library %}
 # Earlier episodes of this podcast
 
 The podcast has a memory of its earlier episodes, one line each (newest first):

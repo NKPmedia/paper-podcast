@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
@@ -52,7 +52,7 @@ class Job:
     created_at: str
     started_at: str | None
     finished_at: str | None
-    kind: str = "episode"  # episode | series_plan
+    kind: str = "episode"  # episode | plan | expand
 
     @property
     def active(self) -> bool:
@@ -70,7 +70,7 @@ class JobStore:
         with self._connect() as conn:
             conn.executescript(SCHEMA)
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
-            if "kind" not in columns:  # added with series planning
+            if "kind" not in columns:  # added with planning jobs
                 conn.execute("ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'episode'")
 
     @contextmanager
@@ -115,12 +115,23 @@ class JobStore:
         with self._connect() as conn:
             conn.execute(f"UPDATE jobs SET {columns} WHERE id = ?", (*values.values(), job_id))
 
-    def claim_next(self) -> Job | None:
-        """Atomically move the oldest queued job to running."""
+    def claim_next(self, kinds: Iterable[str] | None = None, exclude: Iterable[str] = ()) -> Job | None:
+        """Atomically move the oldest queued job to running.
+
+        ``kinds`` restricts the choice to these job kinds, ``exclude`` skips these (the worker's lanes)."""
+        where, params = ["status = 'queued'"], []
+        if kinds is not None:
+            kinds = list(kinds)
+            where.append(f"kind IN ({', '.join('?' * len(kinds))})")
+            params += kinds
+        exclude = list(exclude)
+        if exclude:
+            where.append(f"kind NOT IN ({', '.join('?' * len(exclude))})")
+            params += exclude
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at, id LIMIT 1"
+                f"SELECT * FROM jobs WHERE {' AND '.join(where)} ORDER BY created_at, rowid LIMIT 1", params
             ).fetchone()
             if row is None:
                 conn.execute("COMMIT")

@@ -9,7 +9,12 @@ const VERSION = "__VERSION__";
 const STATIC = `static-${VERSION}`;
 const PAGES = "pages";  // kept across versions; emptied on logout
 const AUDIO = "audio";  // episodes saved for offline listening; emptied on logout
-const SHELL = ["/static/style.css", "/static/app.js", "/offline", "/icons/icon-192.png", "/icons/badge-96.png"];
+const SHELL = [
+  "/static/style.css", "/static/app.js", "/static/nodes.js", "/static/graph.js", "/offline",
+  "/icons/icon-192.png", "/icons/badge-96.png",
+  // the graph libraries (vendored, so the graph page also opens offline once visited)
+  "/static/vendor/cytoscape.min.js", "/static/vendor/cytoscape-dagre.min.js",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(STATIC).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -25,7 +30,7 @@ self.addEventListener("activate", (event) => {
 });
 
 const AUDIO_PATH = /^\/episodes\/[^/]+\/audio$/;
-const PAGE_PATH = /^\/($|episodes\/[^/]+$|series$|new$)/;
+const PAGE_PATH = /^\/($|episodes\/[^/]+$|new$)/;
 
 self.addEventListener("fetch", (event) => {
   const request = event.request;

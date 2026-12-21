@@ -23,6 +23,7 @@ from app.db import JobStore
 from app.jobs import JobService
 from app.models import EpisodeOptions, EpisodeRequest, Language, Length, ResearchDepth
 from app.errors import NeedsInput
+from app.graph import wipe_legacy_data
 from app.pipeline import STAGE_NAMES, clarify, create_job, load_context, run_pipeline
 from app.prompts import BLOCK_DESCRIPTIONS, PromptStore
 from app.skills import SkillStore
@@ -140,6 +141,9 @@ def main(argv: list[str] | None = None) -> int:
             origin = "override" if skill.overridden else ("bundled" if skill.bundled else "user")
             print(f"{skill.name:26} [{origin}] {skill.description[:90]}")
         return 0
+
+    if args.command in ("new", "enqueue", "resume"):
+        wipe_legacy_data(settings, JobStore(settings.db_path))  # once, on the first start after the graph update
 
     if args.command in ("new", "enqueue"):
         request = EpisodeRequest(

@@ -65,20 +65,38 @@ class EpisodeOptions(BaseModel):
     block_overrides: dict[str, str] = Field(default_factory=dict)
     # Extra skills to enable for this request on top of the stage defaults.
     extra_skills: list[str] = Field(default_factory=list)
-    # Job ID of the earlier episode this one continues (a follow-up suggestion), or "".
-    follows: str = ""
     audience: Audience = Audience.regular
     # Speech engine for this episode: "edge" or "gemini"; "" = the default from the settings.
     # The other engine (if available) takes over when the chosen one fails.
     tts: Literal["", "edge", "gemini"] = ""
     source_filter: SourceFilter = SourceFilter.all
-    # "overview": map a whole field, recent reviews and surveys first (used for series planning).
+    # "overview": map a whole field, recent reviews and surveys first (used for planning a branch).
     research_mode: Literal["episode", "overview"] = "episode"
 
 
 class EpisodeRequest(BaseModel):
     topic: str
     options: EpisodeOptions = Field(default_factory=EpisodeOptions)
+
+
+# The options a node stores for the episode it may become (``graph_nodes.options``) and that the
+# forms of expansion and planning offer. Everything else (prompt blocks, skills …) stays per request.
+EPISODE_OPTION_KEYS = ("research_depth", "length", "language", "audience", "handout", "tts", "source_filter")
+
+
+def option_dict(options: EpisodeOptions) -> dict:
+    """The per-node options of an ``EpisodeOptions`` as plain JSON values."""
+    data = options.model_dump(mode="json")
+    return {k: data[k] for k in EPISODE_OPTION_KEYS}
+
+
+def options_from_dict(data: dict | None, **overrides) -> EpisodeOptions:
+    """``EpisodeOptions`` from a stored/posted dict: unknown keys are ignored, defaults fill the rest.
+
+    Raises ``ValueError`` (pydantic's ``ValidationError``) for an invalid value, e.g. depth ``"extreme"``.
+    ``overrides`` win over ``data`` (e.g. ``clarify=False``)."""
+    known = {k: v for k, v in (data or {}).items() if k in EPISODE_OPTION_KEYS}
+    return EpisodeOptions(**{**known, **overrides})
 
 
 # --- Research ---------------------------------------------------------------
@@ -246,12 +264,35 @@ class EpisodeMemory(BaseModel):
                                        "follow-up episodes, the most rewarding first")
 
 
-# --- Series planning ------------------------------------------------------------
+# --- Expansion and planning of the knowledge graph ----------------------------------
 
-MIN_PLANNED, MAX_PLANNED = 2, 12
+MIN_PLANNED, MAX_PLANNED = 2, 12  # parts of a plan, unless the user names a number
+MIN_EXPANDED, MAX_EXPANDED = 3, 5  # proposals of an expansion, unless the user names a number
+EdgeKind = Literal["builds_on", "deepens", "broadens"]
 
 
-class PlannedEpisode(BaseModel):
+class ExpandedNode(BaseModel):
+    title: str = Field(description="Working title in the episode language, at most 60 characters")
+    topic: str = Field(description="The request for this episode in the episode language, two to four sentences, "
+                                   "understandable on its own; name the core papers, methods or authors")
+    goal: str = Field(description="One or two sentences in the episode language: what the listener understands "
+                                  "after this episode that they did not before")
+    covers: list[str] = Field(default_factory=list, description="3 to 6 key points the episode covers, short, in "
+                                                                "the episode language")
+    why: str = Field(description="One sentence in the episode language: how this episode relates to the base node")
+    kind: EdgeKind | None = Field(default=None, description="Relation to the base node: deepens (a part of it in "
+                                  "more detail), broadens (a neighbouring topic) or builds_on (needs it as a "
+                                  "basis); leave empty to use the default of the mode")
+    tags: list[str] = Field(default_factory=list, description="2 to 5 tags, existing ones preferred")
+
+
+class ExpansionResult(BaseModel):
+    rationale: str = Field(description="In the episode language, two to four sentences: why these proposals, what "
+                                       "was left out and why")
+    nodes: list[ExpandedNode]
+
+
+class PlannedPart(BaseModel):
     title: str = Field(description="Working title in the episode language, at most 60 characters")
     topic: str = Field(description="The request for this episode in the episode language, two to four sentences, "
                                    "understandable on its own; name the core papers, methods or authors")
@@ -259,17 +300,25 @@ class PlannedEpisode(BaseModel):
                                   "after this part that they did not before")
     covers: list[str] = Field(default_factory=list, description="3 to 6 key points this part covers, short, in the "
                                                                 "episode language")
-    builds_on: list[int] = Field(default_factory=list, description="Part numbers (1-based, counting the whole series "
-                                                                   "including existing parts) this part builds on")
     sources: list[str] = Field(default_factory=list, description="Titles of the most important sources for this part, "
                                                                  "from the research")
+    tags: list[str] = Field(default_factory=list, description="2 to 5 tags, existing ones preferred")
+    kind: EdgeKind = Field(default="builds_on", description="Relation to its first parent: builds_on, deepens or "
+                           "broadens")
+    why: str = Field(default="", description="One sentence in the episode language: how this part relates to its "
+                                             "first parent")
+    builds_on: list[int] = Field(default_factory=list, description="Indices of the parts this one builds on: 0 is "
+                                 "the base node (only if there is one), 1..n are parts of this plan; only earlier "
+                                 "parts")
+    links: list[str] = Field(default_factory=list, description="IDs of existing graph nodes (not parts of this "
+                                                               "plan) this part also builds on")
 
 
-class SeriesPlanResult(BaseModel):
-    title: str = Field(description="Title of the series in the episode language, at most 60 characters")
-    arc: str = Field(description="The common thread in the episode language, two to four sentences: where the series "
+class GraphPlanResult(BaseModel):
+    title: str = Field(description="Title of the plan in the episode language, at most 60 characters")
+    arc: str = Field(description="The common thread in the episode language, two to four sentences: where the plan "
                                  "starts, where it leads and why in this order")
-    episodes: list[PlannedEpisode] = Field(description="The planned parts that do not exist yet, in order")
+    parts: list[PlannedPart] = Field(description="The planned parts that do not exist yet, in order")
     rationale: str = Field(description="In the episode language, three to six sentences: why these parts and this "
                                        "order, what was left out and why")
     changes: str = Field(default="", description="Only when revising: in the episode language, what changed compared "

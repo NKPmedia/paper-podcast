@@ -30,28 +30,28 @@ from app.checks import KeyChecker
 from app.config import Settings, ensure_secrets, get_settings
 from app.errors import split_error
 from app.db import JobStore
+from app.graph import EDGE_LABELS, STRUCTURAL, GraphError, GraphStore, wipe_legacy_data
 from app.jobs import ContextFactory, JobError, JobService, Worker
 from app.episode_log import call_tokens, fmt_tokens, read_log, timeline, token_totals
-from app.models import MAX_PLANNED, MIN_PLANNED, Audience, SourceFilter, EpisodeOptions, EpisodeRequest, Language, Length, ResearchDepth
-from app.series import SeriesError, SeriesStore
+from app.models import Audience, SourceFilter, EpisodeOptions, EpisodeRequest, Language, Length, ResearchDepth
 from app.tts import TTS_LABELS, resolve_tts
 from app.pipeline import clarify
 from app.pipeline.research import PROFILES, depth_hint
 from app import library
-from app.pipeline import PLAN_STAGE_NAMES
-from app.pipeline import STAGE_ARTIFACTS, prompt_context, slugify, stages_for
+from app.pipeline import STAGE_ARTIFACTS, prompt_context, slugify, stages_for, stages_of_kind
 from app.prompts import BLOCK_DESCRIPTIONS, BLOCK_TITLES, PromptStore
 from app.skills import STAGES as SKILL_STAGES
 from app.skills import MAX_ZIP_BYTES, SkillError, SkillStore
 from app.push import PushError, PushNotifier, PushService
-from app.web import pwa, series_graph, settings_ui
+from app.web import graph_routes, pwa, settings_ui
 from app.web.connectors import base_url, register_feed
 
 log = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).resolve().parent
 STAGE_LABELS = {"research": "Recherche", "script": "Skript", "handout": "Handout", "tts": "Sprachausgabe", "audio": "Audio",
-                "memory": "Verknüpfung", "series_plan": "Reihenplanung"}
+                "memory": "Verknüpfung", "graph_plan": "Planung", "expand": "Vorschläge"}
+KIND_LABELS = {"episode": "Folge", "plan": "Planung", "expand": "Erweitern"}
 STATUS_LABELS = {
     "queued": "Wartet",
     "running": "Läuft",
@@ -72,6 +72,12 @@ SOURCE_FILTER_LABELS = {
     "all": "Alle Quellen",
     "peer_reviewed": "Nur peer-reviewed (Journals und Konferenzen, keine reinen Preprints)",
     "top": "Nur Top-Konferenzen/-Journals und Top-Paper",
+}
+OPTION_LABELS = {  # short labels for the option fields of the graph panel and the episode page
+    "depths": DEPTH_LABELS, "lengths": LENGTH_LABELS, "languages": LANGUAGE_LABELS,
+    "audiences": {"regular": "Kenne die bisherigen Folgen", "newcomer": "Neueinsteiger"},
+    "tts": {"": "Standard", "edge": "Edge", "gemini": "Gemini"},
+    "source_filters": {"all": "Alle Quellen", "peer_reviewed": "Nur peer-reviewed", "top": "Nur Top-Quellen"},
 }
 AUDIENCE_LABELS = {
     "regular": "Ich kenne die bisherigen Folgen – Bekanntes nur kurz auffrischen, dafür tiefer einsteigen",
@@ -142,14 +148,15 @@ def create_app(
     store = JobStore(settings.db_path)
     prompts = PromptStore(settings.prompts_dir)
     skills = SkillStore(settings.skills_dir, settings.data_dir / "skills.json")
-    series_store = SeriesStore(settings.series_path, settings.episodes_dir)
-    service = JobService(settings, store, prompts)
+    graph = GraphStore(settings.db_path)
+    wipe_legacy_data(settings, store)  # once, on the first start after the graph update; before the worker runs
+    service = JobService(settings, store, prompts, graph)
     worker = Worker(service, context_factory)
     throttle = LoginThrottle()
     feed_token = settings.feed_token
     checker = key_checker or KeyChecker(settings)
     push = push_service or PushService(settings)
-    worker.listeners.append(PushNotifier(push, service, series_store))
+    worker.listeners.append(PushNotifier(push, service))
 
     tz = ZoneInfo(settings.timezone)
 
@@ -162,40 +169,14 @@ def create_app(
             "=" * 72, setup_code, "=" * 72,
         )
 
-    telegram_state: dict = {"runner": None, "error": ""}
-
-    async def restart_telegram() -> None:
-        """(Re)start the Telegram bot with the current settings; never breaks the web UI."""
-        from app.telegram_bot import TelegramRunner
-
-        old = telegram_state["runner"]
-        telegram_state.update(runner=None, error="")
-        if old:
-            with contextlib.suppress(Exception):
-                await old.stop()
-        if not (start_worker and settings.telegram_bot_token):
-            return
-        runner = TelegramRunner(settings, service, worker)
-        try:
-            await runner.start()
-            telegram_state["runner"] = runner
-        except Exception as exc:  # bad token, no network: keep the web UI running
-            log.exception("Telegram bot could not start")
-            telegram_state["error"] = f"{type(exc).__name__}: {exc}"
-            with contextlib.suppress(Exception):
-                await runner.stop()
-
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
-        await restart_telegram()
         task = asyncio.create_task(worker.run_forever()) if start_worker else None
         yield
         if task:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-        if telegram_state["runner"]:
-            await telegram_state["runner"].stop()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.service = service
@@ -259,7 +240,9 @@ def create_app(
             raise BadCsrf()
 
     def flash(request: Request, message: str, kind: str = "info") -> None:
-        request.session.setdefault("flash", []).append({"message": message, "kind": kind})
+        # Assign a new list: Starlette writes the session cookie only when the session itself was modified,
+        # and appending to a list that is already in it does not count (a second message got lost).
+        request.session["flash"] = [*request.session.get("flash", []), {"message": message, "kind": kind}]
 
     def render(request: Request, template: str, status_code: int = 200, **context) -> Response:
         messages = request.session.pop("flash", [])
@@ -288,6 +271,8 @@ def create_app(
                        "Passwort setzt du mit: docker compose exec paper-podcast python -m app.cli set-password")
         else:
             message = "Das Formular ist abgelaufen. Bitte die Seite neu laden und noch einmal absenden."
+        if "application/json" in request.headers.get("accept", ""):
+            return JSONResponse({"ok": False, "error": message}, status_code=400)
         return render(request, "error.html", 400, message=message)
 
     # --- first-run setup and settings ------------------------------------------------
@@ -299,9 +284,6 @@ def create_app(
         if password != again:
             return {"password2": "Die Passwörter stimmen nicht überein."}
         return {}
-
-    def telegram_key() -> tuple:
-        return (settings.telegram_bot_token, settings.telegram_allowed_chat_ids, settings.telegram_api_base_url)
 
     def setup_page(request: Request, errors: dict, form: dict, status: int = 200) -> Response:
         return render(request, "setup.html", status, fields=settings_ui.SETUP_FIELDS, errors=errors, form=form,
@@ -338,19 +320,16 @@ def create_app(
         throttle.reset(client)
         values["web_password_hash"] = hash_password(str(form["password"]))
         settings_ui.apply(settings, values)
-        await restart_telegram()
         log.info("Ersteinrichtung abgeschlossen")
         request.session.clear()
         request.session["user"] = "owner"
-        hint = (" Schreib deinem Telegram-Bot eine Nachricht – er antwortet mit deiner Chat-ID, die du unter "
-                "Einstellungen → Telegram einträgst.") if settings.telegram_bot_token else ""
-        flash(request, "Fertig eingerichtet! Gib oben dein erstes Thema ein." + hint)
+        flash(request, "Fertig eingerichtet! Gib oben dein erstes Thema ein.")
         return redirect("/")
 
     def settings_page(request: Request, errors: dict | None = None, form: dict | None = None,
                       open_section: str = "", status: int = 200) -> Response:
         return render(request, "settings.html", status, sections=settings_ui.SECTIONS, errors=errors or {},
-                      form=form or {}, open_section=open_section, telegram=telegram_state,
+                      form=form or {}, open_section=open_section,
                       claude_ok=claude_auth_configured(), checks=checker.cached())
 
     @app.get("/settings")
@@ -387,18 +366,12 @@ def create_app(
         if section is None:
             return Response(status_code=404)
         values, errors = settings_ui.parse(section.fields, form)
-        before = telegram_key()
         if not errors:
             errors = settings_ui.apply(settings, values)
         if errors:
             keep = {k: v for k, v in form.items() if settings_ui.FIELDS.get(k) and settings_ui.FIELDS[k].kind != "secret"}
             return settings_page(request, errors, keep, section_id, 400)
-        if telegram_key() != before:
-            await restart_telegram()
-        if section_id == "telegram" and telegram_state["error"]:
-            flash(request, f"Gespeichert, aber der Telegram-Bot startet nicht: {telegram_state['error']}", "error")
-        else:
-            flash(request, f"„{section.title}“ gespeichert.")
+        flash(request, f"„{section.title}“ gespeichert.")
         return redirect(f"/settings#{section_id}")
 
     # --- auth ---------------------------------------------------------------------
@@ -437,6 +410,12 @@ def create_app(
         request.session.clear()
         return redirect("/login")
 
+    graph_routes.register(
+        app, settings=settings, service=service, store=store, templates=templates, render=render,
+        require_user=require_user, check_csrf=check_csrf, csrf_token=csrf_token, flash=flash, redirect=redirect,
+        labels=OPTION_LABELS, status_labels={**STATUS_LABELS, "planned": "Geplant"},
+    )
+
     # --- episodes -----------------------------------------------------------------
 
     def job_summary(job) -> dict:
@@ -454,30 +433,35 @@ def create_app(
         }
 
     @app.get("/")
-    async def index(request: Request, topic: str = "", follows: str = "", series: str = ""):
+    async def index(request: Request, topic: str = "", parent: str = "", kind: str = "", tag: str = ""):
         require_user(request)
-        if topic or follows or series:  # old links to the form on the start page
-            query = "&".join(f"{k}={quote(v)}" for k, v in (("topic", topic), ("follows", follows), ("series", series))
+        if topic or parent:  # old links to the form on the start page
+            query = "&".join(f"{k}={quote(v)}" for k, v in (("topic", topic), ("parent", parent), ("kind", kind))
                              if v)
             return redirect(f"/new?{query}")
         jobs = store.list(100)
+        tag_filter = graph.find_tag(tag) if tag else None
+        if tag_filter:  # a parent tag includes its sub-tags
+            wanted = {n["job_id"] for n in graph.nodes_with_tag(tag_filter["id"])}
+            jobs = [j for j in jobs if j.id in wanted]
         return render(
-            request, "index.html",
-            parts=series_store.parts_by_episode(), jobs=jobs,
+            request, "index.html", tag_filter=tag_filter["name"] if tag_filter else "",
+            tags={n["job_id"]: n["tags"] for n in graph.nodes() if n["job_id"]}, jobs=jobs,
             active=[j for j in jobs if j.active or j.status == "waiting"],
             claude_ok=claude_auth_configured(),
             check_problems=[c["message"] for c in checker.cached().values() if c["state"] == "error"],
         )
 
     @app.get("/new")
-    async def new_episode(request: Request, topic: str = "", follows: str = "", series: str = ""):
+    async def new_episode(request: Request, topic: str = "", parent: str = "", kind: str = ""):
         require_user(request)
-        parent = library.episode(settings.episodes_dir, follows)
+        parent_node = graph.get(parent) if parent else None
         return render(
             request, "new.html",
-            prefill={"topic": topic[:2000], "follows": follows if parent else "",
-                     "follows_title": (parent or {}).get("title", ""), "series": series},
-            audiences=AUDIENCE_LABELS, all_series=series_store.all(),
+            prefill={"topic": topic[:2000], "parent": parent_node["id"] if parent_node else "",
+                     "parent_label": f"{parent_node['title']} · {parent_node['id']}" if parent_node else "",
+                     "kind": kind if kind in STRUCTURAL else "builds_on"},
+            audiences=AUDIENCE_LABELS,
             tts_default=resolve_tts(settings), gemini_ready=bool(settings.gemini_api_key),
             source_filters=SOURCE_FILTER_LABELS,
             lengths=LENGTH_LABELS, depths=DEPTH_OPTIONS, languages=LANGUAGE_LABELS,
@@ -497,8 +481,7 @@ def create_app(
     @app.get("/more")
     async def more(request: Request):
         require_user(request)
-        return render(request, "more.html", devices=push.subscriptions.all(),
-                      telegram_enabled=bool(settings.telegram_bot_token))
+        return render(request, "more.html", devices=push.subscriptions.all())
 
     # --- installable app: manifest, service worker, icons, offline page ------------
 
@@ -617,21 +600,28 @@ def create_app(
                 extra_instructions=str(form.get("extra", "")).strip(),
                 block_overrides=block_overrides,
                 extra_skills=[str(s) for s in form.getlist("extra_skills")],
-                follows=follows_id(str(form.get("follows", ""))),
                 audience=Audience(form.get("audience", "regular")),
                 tts=str(form.get("tts", "")),
                 source_filter=SourceFilter(form.get("source_filter", "all")),
             )
-            series_id = str(form.get("series", ""))
-            if series_id and not series_store.get(series_id):
-                raise ValueError("Die gewählte Reihe gibt es nicht mehr.")
-            job = service.submit(EpisodeRequest(topic=topic, options=options), origin="web")
-            if series_id:  # before the next await, so the worker sees it from the start
-                series_store.add_episode(series_id, job.id)
+            parents = []
+            kinds = [str(k) for k in form.getlist("kind")]
+            for i, value in enumerate(str(v) for v in form.getlist("parent")):
+                if not value.strip():
+                    continue
+                found = app.state.resolve_node(value)
+                if found is None:
+                    raise GraphError(f"Den Knoten „{value.strip()}“ gibt es nicht. Bitte aus der Liste wählen.")
+                parents.append((found["id"], kinds[i] if i < len(kinds) else "builds_on"))
+            job = service.submit(EpisodeRequest(topic=topic, options=options), origin="web",
+                                 parents=list(dict.fromkeys(parents)))
         except (TemplateSyntaxError, UndefinedError) as exc:
             flash(request, "Konnte die Episode nicht anlegen: Ein Prompt-Zusatz (unter „Erweitert“) oder ein "
                   f"gespeicherter Prompt-Block enthält ungültige Vorlagen-Syntax mit {{{{ … }}}} oder {{% … %}}: {exc}. "
                   "Geschweifte Klammern als Text bitte vermeiden oder unter Prompts korrigieren.", "error")
+            return redirect("/new")
+        except GraphError as exc:
+            flash(request, f"Konnte die Episode nicht anlegen: {exc}", "error")
             return redirect("/new")
         except (ValueError, KeyError) as exc:
             text = str(exc).strip("'\"")
@@ -642,14 +632,10 @@ def create_app(
                 text = "Ein Prompt-Zusatz gehört zu einem Block, den es nicht mehr gibt. Bitte die Seite neu laden."
             flash(request, f"Konnte die Episode nicht anlegen: {text}", "error")
             return redirect("/new")
-        waiting = sum(1 for j in store.list(200, kind=None) if j.active and j.id != job.id)
+        waiting = sum(1 for j in store.list(200, kind=None) if j.active and j.kind != "expand" and j.id != job.id)
         flash(request, f"Episode angelegt – {waiting} Job(s) sind vor ihr in der Warteschlange." if waiting
               else "Episode angelegt – sie startet jetzt.")
         return redirect(f"/episodes/{job.id}")
-
-    def follows_id(job_id: str) -> str:
-        """Keep a follow-up link only to an existing, finished episode."""
-        return job_id if library.episode(settings.episodes_dir, job_id) else ""
 
     def load_job(job_id: str):
         job = store.get(job_id)
@@ -660,15 +646,34 @@ def create_app(
         except JobError:
             return None, None
 
+    def graph_job_page(request: Request, job, job_dir: Path) -> Response:
+        """The page of a plan or expand job: stages, the proposed nodes (with their current state), the log."""
+        result = service.result(job.id)
+        proposed = (result or {}).get("parts" if job.kind == "plan" else "nodes", [])
+        items = [{**item, "node": graph.get(item.get("node_id", ""))} for item in proposed]
+        base_id = (result or {}).get("base_node_id" if job.kind == "plan" else "node_id")
+        if base_id is None:  # not finished yet: the base node is in the request
+            req = _read_json(job_dir / ("plan_request.json" if job.kind == "plan" else "expand_request.json"), {})
+            base_id = req.get("base_node_id" if job.kind == "plan" else "node_id")
+        names = stages_of_kind(job.kind)
+        return render(
+            request, "job_graph.html", job=job, result=result, items=items,
+            base=graph.get(base_id) if base_id else None, edge_labels=EDGE_LABELS, depths=DEPTH_LABELS,
+            lengths=LENGTH_LABELS, kind_label=KIND_LABELS[job.kind], stage_names=names,
+            stages=[(s, (job_dir / STAGE_ARTIFACTS[s]).exists()) for s in names],
+            timeline=timeline(read_log(job_dir), tz),
+        )
+
     @app.get("/episodes/{job_id}")
     async def episode(request: Request, job_id: str):
         require_user(request)
         job, job_dir = load_job(job_id)
         if job is None:
             return render(request, "error.html", 404, message="Episode nicht gefunden.")
+        if job.kind != "episode":
+            return graph_job_page(request, job, job_dir)
         request_data = _read_json(job_dir / "request.json", {})
-        job_stages = (PLAN_STAGE_NAMES if job.kind == "series_plan"
-                      else stages_for(request_data.get("request", {}).get("options", {}).get("handout", False)))
+        job_stages = stages_for(request_data.get("request", {}).get("options", {}).get("handout", False))
         research_md = job_dir / "research.md"
         log_entries = read_log(job_dir)
         return render(
@@ -676,7 +681,6 @@ def create_app(
             job=job,
             options=request_data.get("request", {}).get("options", {}),
             lengths=LENGTH_LABELS, depths=DEPTH_LABELS, angle_labels=ANGLE_LABELS,
-            telegram_enabled=bool(settings.telegram_bot_token and settings.telegram_chat_ids),
             stages=[(s, (job_dir / STAGE_ARTIFACTS[s]).exists()) for s in job_stages],
             has_handout=(job_dir / "handout.pdf").exists(),
             episode=_read_json(job_dir / "episode.json"),
@@ -699,16 +703,12 @@ def create_app(
             names={"host": settings.host_name, "expert": settings.expert_name},
             stage_names=job_stages,
             memory=library.load_memory(job_dir),
-            links=library.links(settings.episodes_dir, job_id),
+            node=graph.by_job(job_id),
+            edge_labels=EDGE_LABELS,
             audiences=AUDIENCE_LABELS,
             tts_used=(_read_json(job_dir / "episode.json") or {}).get("tts", ""),
             tts_planned=resolve_tts(settings, request_data.get("request", {}).get("options", {}).get("tts", "")),
             tts_labels=TTS_LABELS, source_filters=SOURCE_FILTER_LABELS,
-            planned_series=next((s for s in series_store.all() if (s.get("plan") or {}).get("job") == job_id), None)
-            if job.kind == "series_plan" else None,
-            series=(in_series := series_store.of_episode(job_id)),
-            series_parts=[(i, store.get(i)) for i in in_series[0]["episodes"]] if in_series else [],
-            all_series=series_store.all(),
         )
 
     @app.get("/episodes/{job_id}/status.json")
@@ -761,6 +761,12 @@ def create_app(
         )
         return redirect(f"/episodes/{job_id}")
 
+    @app.post("/episodes/{job_id}/revise")
+    async def revise(request: Request, job_id: str):
+        """"Planung anpassen": the plan is made again with the listener's instruction; the research is reused."""
+        await job_action(request, job_id, lambda form: service.revise_plan(job_id, str(form.get("instruction", ""))))
+        return redirect(f"/episodes/{job_id}")
+
     @app.post("/episodes/{job_id}/answers")
     async def answers(request: Request, job_id: str):
         def submit(form):
@@ -794,190 +800,32 @@ def create_app(
         parent = service.request(job_id).options
         options = EpisodeOptions(
             length=parent.length, research_depth=parent.research_depth, handout=parent.handout,
-            language=parent.language, clarify=parent.clarify, follows=follows_id(job_id), audience=parent.audience,
+            language=parent.language, clarify=parent.clarify, audience=parent.audience,
             tts=parent.tts, source_filter=parent.source_filter,
         )
-        new_job = service.submit(EpisodeRequest(topic=suggestions[index]["topic"], options=options), origin="web")
-        if in_series := series_store.of_episode(job_id):  # a follow-up of a series part continues the series
-            series_store.add_episode(in_series[0]["id"], new_job.id)
+        node = graph.by_job(job_id)
+        try:
+            new_job = service.submit(EpisodeRequest(topic=suggestions[index]["topic"], options=options), origin="web",
+                                     parents=[(node["id"], "builds_on")] if node else [])
+        except GraphError as exc:
+            flash(request, f"Konnte die Folgeepisode nicht anlegen: {exc}", "error")
+            return redirect(f"/episodes/{job_id}")
         flash(request, f"Folgeepisode „{suggestions[index]['title']}“ angelegt.")
         return redirect(f"/episodes/{new_job.id}")
 
-    @app.post("/episodes/{job_id}/series")
-    async def episode_series(request: Request, job_id: str):
-        """Add the episode to a series (existing or new), or take it out of its series."""
-        require_user(request)
-        form = await request.form()
-        check_csrf(request, form.get("csrf", ""))
-        if store.get(job_id) is None:
-            return redirect("/")
-        try:
-            if form.get("action") == "remove":
-                series_store.remove_episode(job_id)
-                flash(request, "Die Folge gehört jetzt zu keiner Reihe mehr.")
-            elif form.get("action") in ("up", "down"):
-                found = series_store.of_episode(job_id)
-                if found:
-                    series_store.move(found[0]["id"], job_id, -1 if form.get("action") == "up" else 1)
-            elif str(form.get("series", "")) == "new":
-                series_store.create(str(form.get("title", "")), str(form.get("arc", "")), [job_id])
-                flash(request, "Reihe angelegt. Folgeepisoden dieser Folge setzen die Reihe fort.")
-            else:
-                series_store.add_episode(str(form.get("series", "")), job_id)
-                flash(request, "Folge zur Reihe hinzugefügt.")
-        except SeriesError as exc:
-            flash(request, str(exc), "error")
-        target = str(form.get("next", ""))
-        return redirect(target if target.startswith("/") and not target.startswith("//") else f"/episodes/{job_id}")
-
-    @app.get("/series")
-    async def series_page(request: Request):
-        require_user(request)
-        all_series = series_store.all()
-        jobs = {j.id: j for j in store.list(1000, kind=None)}
-        return render(request, "series.html", all_series=all_series, jobs=jobs,
-                      graphs={s["id"]: series_graph.render(s, jobs) for s in all_series},
-                      lengths=LENGTH_LABELS, languages=LANGUAGE_LABELS, audiences=AUDIENCE_LABELS,
-                      tts_default=resolve_tts(settings), gemini_ready=bool(settings.gemini_api_key),
-                      min_parts=MIN_PLANNED, max_parts=MAX_PLANNED, source_filters=SOURCE_FILTER_LABELS)
-
-    def episode_options_from(form) -> dict:
-        """Options for the episodes of a planned series, from the planning form."""
-        return {
-            "length": Length(form.get("length", "mittel")).value,
-            "language": Language(form.get("language", settings.default_language)).value,
-            "audience": Audience(form.get("audience", "regular")).value,
-            "handout": form.get("handout") == "on",
-            "tts": str(form.get("tts", "")) if str(form.get("tts", "")) in TTS_LABELS else "",
-            "research_depth": ResearchDepth(form.get("depth", "medium")).value,
-            "source_filter": SourceFilter(form.get("source_filter", "all")).value,
-        }
-
-    def parts_count(form) -> int:
-        try:
-            count = int(form.get("count") or 0)
-        except ValueError:
-            return 0
-        return count if MIN_PLANNED <= count <= MAX_PLANNED else 0
-
-    @app.post("/series/plan")
-    async def series_plan_new(request: Request):
-        """A new series, planned by Claude after a deep research."""
-        require_user(request)
-        form = await request.form()
-        check_csrf(request, form.get("csrf", ""))
-        goal = str(form.get("goal", "")).strip()
-        try:
-            options = episode_options_from(form)
-            if not goal:
-                raise JobError("Bitte beschreiben, worum es in der Reihe gehen soll.")
-            series = series_store.create(str(form.get("title", "")).strip() or goal[:60])
-            service.plan_series(series["id"], goal, parts_count(form), options)
-        except (JobError, SeriesError, ValueError) as exc:
-            flash(request, f"Konnte die Planung nicht starten: {exc}", "error")
-            return redirect("/series")
-        flash(request, "Planung gestartet: Claude recherchiert jetzt gründlich und plant dann die Reihe. Das dauert "
-                       "meist 15–30 Minuten; den Fortschritt siehst du hier.")
-        return redirect(f"/series#{series['id']}")
-
-    def plan_job_dir(series: dict):
-        job_id = (series.get("plan") or {}).get("job")
-        return (job_id, service.job_dir(job_id)) if job_id and store.get(job_id) else (None, None)
-
-    @app.post("/series/{series_id}/plan")
-    async def series_plan_action(request: Request, series_id: str):
-        """Plan the continuation of an existing series, or revise its plan with the listener's own words."""
-        require_user(request)
-        form = await request.form()
-        check_csrf(request, form.get("csrf", ""))
-        series = series_store.get(series_id)
-        if series is None:
-            flash(request, "Reihe nicht gefunden.", "error")
-            return redirect("/series")
-        job_id, _ = plan_job_dir(series)
-        try:
-            if form.get("action") == "revise":
-                if not job_id:
-                    raise JobError("Diese Reihe hat noch keine Planung, die angepasst werden könnte.")
-                service.revise_series_plan(job_id, str(form.get("instruction", "")))
-                flash(request, "Claude passt die Planung an; die Recherche wird wiederverwendet. Das dauert meist "
-                               "wenige Minuten.")
-            else:
-                goal = str(form.get("goal", "")).strip() or f"{series['title']}. {series.get('arc', '')}".strip()
-                service.plan_series(series_id, goal, parts_count(form), episode_options_from(form))
-                flash(request, "Planung gestartet: Claude recherchiert gründlich und plant, wie die Reihe weitergeht.")
-        except (JobError, SeriesError, ValueError) as exc:
-            flash(request, str(exc), "error")
-        return redirect(f"/series#{series_id}")
-
-    def create_planned(series: dict, index: int) -> str:
-        return service.create_planned(series["id"], index, origin="web").id
-
-    @app.post("/series/{series_id}/plan/items")
-    async def series_plan_items(request: Request, series_id: str):
-        """Create one planned part (or all of them, in order), or remove one from the plan."""
-        require_user(request)
-        form = await request.form()
-        check_csrf(request, form.get("csrf", ""))
-        series = series_store.get(series_id)
-        items = ((series or {}).get("plan") or {}).get("items") or []
-        action = str(form.get("action", ""))
-        try:
-            index = int(form.get("index", -1))
-        except ValueError:
-            index = -1
-        try:
-            if series is None:
-                raise SeriesError("Reihe nicht gefunden.")
-            if action == "all":
-                created = [create_planned(series_store.get(series_id), 0) for _ in items]
-                flash(request, f"{len(created)} Folgen angelegt. Sie entstehen nacheinander, jede kennt die vorigen.")
-            elif not 0 <= index < len(items):
-                raise SeriesError("Diesen geplanten Teil gibt es nicht (mehr).")
-            elif action == "remove":
-                series_store.remove_item(series_id, index)
-                flash(request, f"„{items[index]['title']}“ aus der Planung entfernt.")
-            else:
-                job_id = create_planned(series, index)
-                flash(request, f"Folge „{items[index]['title']}“ angelegt.")
-                return redirect(f"/episodes/{job_id}")
-        except (JobError, SeriesError, ValueError) as exc:
-            flash(request, str(exc), "error")
-        return redirect(f"/series#{series_id}")
-
-    @app.post("/series")
-    async def series_create(request: Request):
-        require_user(request)
-        form = await request.form()
-        check_csrf(request, form.get("csrf", ""))
-        try:
-            series_store.create(str(form.get("title", "")), str(form.get("arc", "")))
-            flash(request, "Reihe angelegt. Wähle sie beim Erstellen einer Episode aus, um den ersten Teil zu starten.")
-        except SeriesError as exc:
-            flash(request, str(exc), "error")
-        return redirect("/series")
-
-    @app.post("/series/{series_id}")
-    async def series_update(request: Request, series_id: str):
-        require_user(request)
-        form = await request.form()
-        check_csrf(request, form.get("csrf", ""))
-        try:
-            if form.get("action") == "delete":
-                series_store.delete(series_id)
-                flash(request, "Reihe aufgelöst – die Folgen bleiben erhalten.")
-            else:
-                series_store.update(series_id, str(form.get("title", "")), str(form.get("arc", "")))
-                flash(request, "Reihe gespeichert.")
-        except SeriesError as exc:
-            flash(request, str(exc), "error")
-        return redirect("/series")
-
     @app.post("/episodes/{job_id}/delete")
     async def delete(request: Request, job_id: str):
-        await job_action(request, job_id, lambda form: service.delete(job_id))
+        kept = {}
+
+        def delete_job(form):
+            kept["node"] = service.delete(job_id)
+
+        await job_action(request, job_id, delete_job)
         if store.get(job_id) is None:
-            series_store.remove_episode(job_id)
+            if node := kept.get("node"):
+                flash(request, f"Folge gelöscht. Der Knoten „{node['title']}“ bleibt als geplant im Graphen, weil "
+                               "andere Knoten darauf aufbauen oder er aus einer Planung stammt.")
+                return redirect(f"/graph?focus={node['id']}")
             return redirect("/")
         return redirect(f"/episodes/{job_id}")
 
@@ -991,8 +839,6 @@ def create_app(
             request, "connections.html",
             feed_url=f"{base}/feed/{feed_token}.xml", base=base,
             public_base_url=settings.public_base_url,
-            telegram_enabled=bool(settings.telegram_bot_token),
-            telegram_chats=sorted(settings.telegram_chat_ids),
             assets={kind: (settings.assets_dir / name).exists() for kind, name in ASSET_FILES.items()},
             tts=tts_description(),
         )

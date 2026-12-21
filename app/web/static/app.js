@@ -158,7 +158,7 @@
     };
     const load = async (force) => {
       if (force) {
-        ["claude", "gemini", "edge", "telegram"].forEach((n) => showCheck(n, { state: "pending", message: "Wird geprüft …" }));
+        ["claude", "gemini", "edge"].forEach((n) => showCheck(n, { state: "pending", message: "Wird geprüft …" }));
       }
       try {
         const data = await fetchJson(checks.dataset.checks + (force ? "?force=1" : ""));

@@ -1,9 +1,14 @@
 import json
+from types import SimpleNamespace
 
+import pytest
+
+from app.db import JobStore
+from app.jobs import JobService, Worker
 from app.models import ClarificationRequest, EpisodeOptions, EpisodeRequest, Length, ResearchDepth
-from app.pipeline import clarify
-from tests.conftest import FakeClaude, default_responses
-from tests.test_telegram import CHAT, buttons, env, run_next  # noqa: F401  (fixture)
+from app.pipeline import clarify, load_context
+from app.prompts import PromptStore
+from tests.conftest import FakeClaude, FakeTTS, default_responses, mock_downloads
 from tests.test_web import csrf, login, make_client, web_settings  # noqa: F401  (fixture)
 
 SHORT = EpisodeOptions(length=Length.kurz, research_depth=ResearchDepth.quick)
@@ -16,6 +21,26 @@ QUESTIONS = {
         {"question": "Für wen ist die Folge?", "options": ["Einsteiger", "Fachleute"], "allow_free_text": False},
     ],
 }
+
+
+@pytest.fixture
+def env(settings):
+    store = JobStore(settings.db_path)
+    service = JobService(settings, store, PromptStore(settings.prompts_dir))
+
+    def factory(job_dir):
+        ctx = load_context(job_dir, settings, claude=FakeClaude(default_responses()), tts=FakeTTS())
+        ctx.download_options = mock_downloads()
+        return ctx
+
+    worker = Worker(service, factory)
+    return SimpleNamespace(settings=settings, store=store, service=service, worker=worker)
+
+
+async def run_next(env):
+    job = env.store.claim_next()
+    await env.worker.run_job(job)
+    return env.store.get(job.id)
 
 
 def responses_with_questions():
@@ -35,7 +60,7 @@ def test_clean_limits_and_normalizes():
     assert clear["needs_clarification"] is False and clear["answers"] == []
 
 
-async def test_job_waits_for_answers_and_uses_them(env):  # noqa: F811
+async def test_job_waits_for_answers_and_uses_them(env):
     env.worker.context_factory = lambda d: _ctx(env, d, responses_with_questions())
     job = env.service.submit(EpisodeRequest(topic="Mamba", options=SHORT), origin="web")
 
@@ -60,38 +85,12 @@ async def test_job_waits_for_answers_and_uses_them(env):  # noqa: F811
     assert {"clarify", "waiting", "answers"} <= set(events)
 
 
-async def test_clarify_switched_off(env):  # noqa: F811
+async def test_clarify_switched_off(env):
     claude = FakeClaude(responses_with_questions())
     env.worker.context_factory = lambda d: _ctx(env, d, claude=claude)
     env.service.submit(EpisodeRequest(topic="Mamba", options=SHORT.model_copy(update={"clarify": False})))
     assert (await run_next(env)).status == "done"
     assert claude.calls_for("ClarificationRequest") == []
-
-
-async def test_telegram_asks_questions_one_by_one(env):  # noqa: F811
-    env.worker.context_factory = lambda d: _ctx(env, d, responses_with_questions())
-    await env.bot.handle_text(CHAT, "Mamba")
-    draft = env.m.sent[-1]
-    assert "d:cl" in buttons(draft)
-    await env.bot.handle_callback(CHAT, draft["id"], "cb", "d:go")
-    job = (await run_next(env))
-    assert job.status == "waiting"
-
-    first = env.m.sent[-1]
-    assert "Rückfrage 1/2" in first["text"] and "Welches Mamba" in first["text"]
-    assert "q:0:0" in buttons(first) and "eigene Antwort" in first["text"]
-    await env.bot.handle_text(CHAT, "Mamba als Hardware-Beschleuniger")  # free text answer
-    second = env.m.edits[-1]
-    assert "Rückfrage 2/2" in second["text"] and "eigene Antwort" not in second["text"]
-    await env.bot.handle_callback(CHAT, first["id"], "cb", "q:0:1")  # stale button
-    assert "Abgelaufen" in env.m.answers[-1]
-    await env.bot.handle_callback(CHAT, first["id"], "cb", "q:1:1")
-
-    assert env.store.get(job.id).status == "queued"
-    assert any("Danke!" in e["text"] and "Fachleute" in e["text"] for e in env.m.edits)
-    answers = clarify.load(env.service.job_dir(job.id))["answers"]
-    assert [a["answer"] for a in answers] == ["Mamba als Hardware-Beschleuniger", "Fachleute"]
-    assert CHAT not in env.bot.sessions
 
 
 def test_web_answer_form(web_settings):  # noqa: F811
@@ -127,51 +126,10 @@ def test_web_answer_form(web_settings):  # noqa: F811
 
 
 def _ctx(env, job_dir, responses=None, claude=None):
-    from app.pipeline import load_context
-    from tests.conftest import FakeTTS, mock_downloads
-
     ctx = load_context(job_dir, env.settings, claude=claude or FakeClaude(responses or default_responses()),
                        tts=FakeTTS())
     ctx.download_options = mock_downloads()
     return ctx
-
-
-async def test_answers_elsewhere_end_other_telegram_sessions(env):  # noqa: F811
-    other = 777
-    env.bot.settings = env.settings.model_copy(update={"telegram_allowed_chat_ids": f"{CHAT},{other}"})
-    env.worker.context_factory = lambda d: _ctx(env, d, responses_with_questions())
-    job = env.service.submit(EpisodeRequest(topic="Mamba", options=SHORT), origin="web")
-    assert (await run_next(env)).status == "waiting"
-    await env.bot.start_questions(CHAT, env.store.get(job.id))
-    await env.bot.start_questions(other, env.store.get(job.id))
-
-    await env.bot.handle_callback(CHAT, env.bot.sessions[CHAT].message_id, "cb", "q:0:x")  # skip all in one chat
-    assert env.store.get(job.id).status == "queued" and env.bot.sessions == {}
-    await env.bot.handle_text(other, "Neues Thema: Quantencomputer")  # a normal new episode again
-    assert "<b>Neue Episode</b>" in env.m.sent[-1]["text"]
-
-    # Answered in the web UI while a Telegram session is open: the session no longer eats text.
-    await env.service.cancel(job.id)
-    job2 = env.service.submit(EpisodeRequest(topic="Mamba 2", options=SHORT), origin="web")
-    assert (await run_next(env)).status == "waiting"
-    await env.bot.start_questions(CHAT, env.store.get(job2.id))
-    env.service.answer(job2.id, [])
-    await env.bot.handle_text(CHAT, "Noch ein Thema")
-    assert "<b>Neue Episode</b>" in env.m.sent[-1]["text"] and CHAT not in env.bot.sessions
-
-
-async def test_english_episode_is_delivered_with_english_labels(env):  # noqa: F811
-    env.worker.context_factory = lambda d: _ctx(env, d)
-    await env.bot.handle_text(CHAT, "Mamba")
-    draft = env.m.sent[-1]
-    await env.bot.handle_callback(CHAT, draft["id"], "cb", "d:lang:en")
-    await env.bot.handle_callback(CHAT, draft["id"], "cb", "d:len:kurz")
-    await env.bot.handle_callback(CHAT, draft["id"], "cb", "d:dep:quick")
-    await env.bot.handle_callback(CHAT, draft["id"], "cb", "d:cl")  # no questions
-    await env.bot.handle_callback(CHAT, draft["id"], "cb", "d:go")
-    assert (await run_next(env)).status == "done"
-    delivery = env.m.sent[-1]["text"]
-    assert "<b>Chapters</b>" in delivery and "<b>Sources</b>" in delivery and "<b>Kapitel</b>" not in delivery
 
 
 def test_episode_page_tolerates_indexes_from_before_the_upgrade(web_settings):  # noqa: F811

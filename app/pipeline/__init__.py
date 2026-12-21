@@ -1,5 +1,8 @@
 """Episode generation pipeline: research → script → handout → tts → audio → memory.
 
+Two other job kinds reuse the machinery: a *plan* job runs research → graph_plan, an *expand* job only
+expand (see ``stages_of_kind``).
+
 Every stage writes its artifacts into the job directory and is skipped when they
 already exist, so an interrupted job resumes where it stopped and a single stage
 can be re-run with ``from_stage``.
@@ -19,6 +22,7 @@ from typing import Awaitable, Callable
 from app.claude import AgentSDKRunner, ClaudeRunner
 from app.config import Settings
 from app.errors import NeedsInput, log_text
+from app.graph import GraphStore
 from app.models import EpisodeRequest
 from app.prompts import PromptStore
 from app.skills import SkillStore
@@ -49,6 +53,8 @@ class EpisodeContext:
     tts: TTSProvider
     # Extra keyword arguments for app.papers.download_all (tests inject an HTTP client).
     download_options: dict = field(default_factory=dict)
+    # The knowledge graph (the same SQLite file as the jobs); made from the settings when not given.
+    graph: GraphStore | None = None
     progress: ProgressCallback | None = None
     # Called with the episode title as soon as the AI has chosen one (research, then script).
     on_title: Callable[[str], Awaitable[None] | None] | None = None
@@ -56,6 +62,8 @@ class EpisodeContext:
 
     def __post_init__(self):
         self.log = EpisodeLog(self.job_dir / "log.jsonl")
+        if self.graph is None:
+            self.graph = GraphStore(self.settings.db_path)
 
     async def notify(self, stage: str, message: str) -> None:
         self.log.write("progress", stage=stage, message=message)
@@ -68,7 +76,8 @@ class EpisodeContext:
         """One ``claude`` log entry per call: model, cost, turns, tokens, skills."""
         self.log.write(
             "claude", stage=stage, model=model, cost_usd=result.cost_usd, turns=result.num_turns,
-            tokens=getattr(result, "tokens", {}) or {}, skills_used=result.skills_used, **extra,
+            tokens=getattr(result, "tokens", {}) or {}, skills_used=result.skills_used,
+            tools_used=getattr(result, "tools_used", []), **extra,
         )
 
     async def set_title(self, title: str) -> None:
@@ -120,7 +129,12 @@ def create_job(settings: Settings, request: EpisodeRequest, prompts: PromptStore
     ctx = prompt_context(settings, request)
     blocks = prompts.resolve(ctx, request.options.block_overrides)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    job_dir = settings.episodes_dir / f"{stamp}-{slugify(request.topic)}"
+    base = f"{stamp}-{slugify(request.topic)}"
+    job_dir = settings.episodes_dir / base
+    for n in range(2, 100):  # several episodes with a similar topic in the same second (a planned branch)
+        if not job_dir.exists():
+            break
+        job_dir = settings.episodes_dir / f"{base}-{n}"
     job_dir.mkdir(parents=True, exist_ok=False)
     (job_dir / "request.json").write_text(
         json.dumps(
@@ -138,6 +152,7 @@ def load_context(
     settings: Settings,
     claude: ClaudeRunner | None = None,
     tts: TTSProvider | None = None,
+    graph: GraphStore | None = None,
 ) -> EpisodeContext:
     data = json.loads((job_dir / "request.json").read_text(encoding="utf-8"))
     request = EpisodeRequest.model_validate(data["request"])
@@ -148,26 +163,26 @@ def load_context(
         prompt_context=data["context"],
         settings=settings,
         skills=SkillStore(settings.skills_dir, settings.data_dir / "skills.json"),
-        claude=claude or AgentSDKRunner(),
+        claude=claude or AgentSDKRunner(max_parallel=settings.claude_max_parallel),
         tts=tts or make_tts(settings, request.options.language.value, request.options.tts),
+        graph=graph,
     )
 
 
-def _stages():
-    from app.pipeline import audio, handout, memory, research, script, speech
+def _stages(kind: str = "episode"):
+    from app.pipeline import audio, expand, graph_plan, handout, memory, research, script, speech
 
+    if kind == "plan":
+        return [research, graph_plan]
+    if kind == "expand":
+        return [expand]
     return [research, script, handout, speech, audio, memory]
 
 
 STAGE_NAMES = ["research", "script", "handout", "tts", "audio", "memory"]
-# A series planning job: the same research, then the plan instead of an episode.
-PLAN_STAGE_NAMES = ["research", "series_plan"]
-
-
-def _plan_stages():
-    from app.pipeline import research, series_plan
-
-    return [research, series_plan]
+PLAN_STAGE_NAMES = ["research", "graph_plan"]
+EXPAND_STAGE_NAMES = ["expand"]
+KIND_STAGE_NAMES = {"episode": STAGE_NAMES, "plan": PLAN_STAGE_NAMES, "expand": EXPAND_STAGE_NAMES}
 # The file whose existence marks a stage as finished.
 STAGE_ARTIFACTS = {
     "research": "research.md",
@@ -176,8 +191,16 @@ STAGE_ARTIFACTS = {
     "tts": "clips/manifest.json",
     "audio": "episode.mp3",
     "memory": "memory.json",
-    "series_plan": "series_plan.json",
+    "graph_plan": "graph_plan.json",
+    "expand": "expand.json",
 }
+# The result file of the job kinds that are no episodes.
+RESULT_FILES = {"plan": "graph_plan.json", "expand": "expand.json"}
+
+
+def stages_of_kind(kind: str) -> list[str]:
+    """Stage names of a job kind (``episode``, ``plan`` or ``expand``)."""
+    return KIND_STAGE_NAMES[kind]
 
 
 def stages_for(handout: bool) -> list[str]:
@@ -191,7 +214,7 @@ async def run_pipeline(
     from_stage: str | None = None,
     kind: str = "episode",
 ) -> Path:
-    stages = _plan_stages() if kind == "series_plan" else _stages()
+    stages = _stages(kind)
     names = [s.NAME for s in stages]
     if from_stage is not None and from_stage not in names:
         raise ValueError(f"Unknown stage {from_stage!r}; choose from {names}")
@@ -218,4 +241,4 @@ async def run_pipeline(
             ctx.log.write("stage_error", stage=stage.NAME, error=log_text(exc))
             raise
         ctx.log.write("stage_done", stage=stage.NAME, seconds=round(time.monotonic() - started, 1))
-    return ctx.path("episode.mp3")
+    return ctx.path(RESULT_FILES.get(kind, "episode.mp3"))

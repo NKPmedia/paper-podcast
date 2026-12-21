@@ -4,7 +4,7 @@
 {% block content %}
 <form method="post" action="/setup" class="card setup">
   <h1>Willkommen 👋</h1>
-  <p>Nur das Nötigste – alles Weitere (Stimmen, Modelle, Audio, Telegram-Details …) findest du danach unter <i>Einstellungen</i>.</p>
+  <p>Nur das Nötigste – alles Weitere (Stimmen, Modelle, Audio …) findest du danach unter <i>Einstellungen</i>.</p>
   {% if errors %}<div class="flash error" role="alert">Bitte prüfe die markierten Felder.</div>{% endif %}
 
   <fieldset>
@@ -49,11 +49,6 @@
     {% for f in fields if f.key in ("podcast_name", "host_name", "expert_name") %}
       <div class="field">{{ field(f, settings, form, errors) }}</div>
     {% endfor %}
-  </fieldset>
-
-  <fieldset>
-    <legend>5 · Telegram <span class="hint">optional</span></legend>
-    {% for f in fields if f.key == "telegram_bot_token" %}{{ field(f, settings, form, errors) }}{% endfor %}
   </fieldset>
 
   <button class="primary">Einrichtung abschließen</button>

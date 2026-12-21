@@ -13,6 +13,10 @@ Every step writes its artifact, so an interrupted job resumes where it stopped.
     decide how many are read, and which completely         → ``reading.json``
 6.  Reading: the lead model reads them (completely or the key
     sections), cross-checks, fills gaps, writes the notes  → ``research.md``, ``sources.json``
+
+An episode that builds on others in the knowledge graph gets their research notes and papers copied
+into ``neighbors/`` first (``app.graph_context``); the plan and the reading know what the parents
+covered and the lead model has the read-only graph tools.
 """
 
 from __future__ import annotations
@@ -24,9 +28,10 @@ import re
 import shutil
 from dataclasses import dataclass
 
-from app import library
+from app import graph_context, library
 from app.claude import ClaudeCall
 from app.errors import PodcastError, log_text
+from app.graph_tools import read_tools
 from app.models import (
     Candidate,
     RankedCandidate,
@@ -50,6 +55,9 @@ DESCRIPTION = "Claude recherchiert das Thema"
 SCOUT_TOOLS = ["WebSearch", "WebFetch", "Read"]
 # Grep lets the main model pull a paper's outline (its Markdown headings) before reading.
 READ_TOOLS = ["Read", "Grep", "WebSearch", "WebFetch"]
+# The plan reads the parents' notes (neighbors/) and may look around the graph; a few turns for that.
+PLAN_TOOLS = ["Read"]
+PLAN_TURNS = 12
 MAX_CANDIDATES = 30  # merged shortlist shown to the selection
 GAP_SEARCHES = 5  # gap-filling searches while reading
 
@@ -87,7 +95,7 @@ PROFILES = {
 
 
 def depth_hint(depth: ResearchDepth) -> str:
-    """Short German description for the web UI and Telegram."""
+    """Short German description for the web UI."""
     p = PROFILES[depth]
     return f"{p.min_scouts}–{p.max_scouts} Scouts, bis {p.max_papers} Paper, Lesebudget ~{p.read_budget // 1000}k Tokens"
 
@@ -161,12 +169,14 @@ async def make_plan(ctx, profile: DepthProfile) -> ResearchPlan:
     prompt = render_stage("plan", blocks=ctx.blocks, min_scouts=profile.min_scouts, max_scouts=profile.max_scouts,
                           depth=ctx.request.options.research_depth.value,
                           library=library.entries(episodes_dir, exclude=ctx.job_dir.name),
-                          **library.prompt_context(ctx.settings, ctx.job_dir.name, ctx.request.options),
+                          **graph_context.prompt_context(ctx.settings, ctx.graph, ctx.job_dir.name,
+                                                         ctx.request.options),
                           **_common(ctx))
     model = ctx.settings.research_main_model
+    tools = read_tools(ctx.graph, episodes_dir)
     result = await ctx.claude.run(ClaudeCall(
-        prompt=prompt, cwd=ctx.job_dir, tools=[], system_append=ctx.blocks["system"],
-        output_schema=json_schema(ResearchPlan), max_turns=3, model=model, label="Rechercheplan",
+        prompt=prompt, cwd=ctx.job_dir, tools=PLAN_TOOLS, custom_tools=tools, system_append=ctx.blocks["system"],
+        output_schema=json_schema(ResearchPlan), max_turns=PLAN_TURNS, model=model, label="Rechercheplan",
     ))
     plan = ResearchPlan.model_validate(result.structured)
     problems = _plan_problems(plan, profile)
@@ -175,8 +185,8 @@ async def make_plan(ctx, profile: DepthProfile) -> ResearchPlan:
         result = await ctx.claude.run(ClaudeCall(
             prompt="The plan is not complete yet:\n- " + "\n- ".join(problems)
                    + "\n\nReturn the complete plan again.",
-            cwd=ctx.job_dir, tools=[], system_append=ctx.blocks["system"],
-            output_schema=json_schema(ResearchPlan), max_turns=3, model=model, resume=result.session_id,
+            cwd=ctx.job_dir, tools=PLAN_TOOLS, custom_tools=tools, system_append=ctx.blocks["system"],
+            output_schema=json_schema(ResearchPlan), max_turns=PLAN_TURNS, model=model, resume=result.session_id,
             label="Rechercheplan (Nachbesserung)",
         ))
         plan = ResearchPlan.model_validate(result.structured)
@@ -566,11 +576,13 @@ async def read_and_write_notes(ctx, candidates, selection, plan, reading, profil
         "read", blocks=ctx.blocks, plan=plan, focus=selection.focus,
         papers=[(e, by_id[e["id"]], coverage_note(index.get(e["id"], {}))) for e in read],
         others=[c for c in candidates if c.id not in read_ids][:15],
-        searches=GAP_SEARCHES, language_name=ctx.request.options.language.english_name, **_common(ctx),
+        searches=GAP_SEARCHES, language_name=ctx.request.options.language.english_name,
+        graph=graph_context.neighbor_context(ctx.settings, ctx.graph, ctx.job_dir.name), **_common(ctx),
     )
     model = ctx.settings.research_main_model
     result = await ctx.claude.run(ClaudeCall(
         prompt=prompt, cwd=ctx.job_dir, tools=READ_TOOLS, skills=skills, system_append=ctx.blocks["system"],
+        custom_tools=read_tools(ctx.graph, ctx.settings.episodes_dir),
         output_schema=json_schema(ResearchResult), max_turns=profile.main_turns, model=model,
         label="Paper lesen und Notizen schreiben",
     ))
@@ -587,6 +599,10 @@ async def run(ctx) -> None:
     profile = PROFILES[opts.research_depth]
     skills = ctx.skills.stage_skills(NAME, opts.extra_skills)
     ctx.skills.install(ctx.job_dir, skills)
+    copied = graph_context.snapshot_neighbors(ctx.job_dir, ctx.settings, ctx.graph)
+    if copied:
+        ctx.log.write("neighbors", stage=NAME, parents=[{"node": c["node_id"], "files": len(c["files"])}
+                                                       for c in copied])
     await clarify.run(ctx, NAME)  # may pause the job until the listener answers
 
     plan = load_plan(ctx)

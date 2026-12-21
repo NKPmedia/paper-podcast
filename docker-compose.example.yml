@@ -4,7 +4,7 @@
 #   2. Start:           docker compose up -d
 #   3. Setup code:      docker compose logs paper-podcast | grep -A1 Ersteinrichtung
 #   4. Open the web UI; the setup dialog asks for password, Claude token, names,
-#      and optionally Telegram and Gemini. Everything is stored in the volume.
+#      and optionally Gemini. Everything is stored in the volume.
 #   5. Update later:    docker compose pull && docker compose up -d
 #
 # Backup of all data (episodes, settings, prompts, skills):
@@ -46,20 +46,6 @@ services:
   #   volumes:
   #     - caddy-data:/data
 
-  # --- Optional: self-hosted Telegram Bot API (audio files > 50 MB) --------------
-  # Then enter http://telegram-bot-api:8081 under Einstellungen → Telegram → Eigener Bot-API-Server.
-  # Needs API ID and hash from https://my.telegram.org.
-  #
-  # telegram-bot-api:
-  #   image: aiogram/telegram-bot-api:latest
-  #   restart: unless-stopped
-  #   environment:
-  #     TELEGRAM_API_ID: "12345"
-  #     TELEGRAM_API_HASH: "abcdef..."
-  #   volumes:
-  #     - telegram-bot-api:/var/lib/telegram-bot-api
-
 volumes:
   paper-podcast-data:
   # caddy-data:
-  # telegram-bot-api:

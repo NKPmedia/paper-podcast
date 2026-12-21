@@ -2,8 +2,8 @@
 
 Claude looks at the topic and either decides it is clear, or asks up to
 ``MAX_QUESTIONS`` questions with premade answers (plus optional free text). The
-job then pauses (status ``waiting``) until the answers arrive from the web UI,
-Telegram or the CLI. Everything lives in ``clarify.json`` in the job directory::
+job then pauses (status ``waiting``) until the answers arrive from the web UI
+or the CLI. Everything lives in ``clarify.json`` in the job directory::
 
     {"needs_clarification": true, "reason": "...", "questions": [...],
      "answers": null | [{"question": "...", "answer": "..."}], "answered_at": "..."}
