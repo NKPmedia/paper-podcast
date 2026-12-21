@@ -6,6 +6,7 @@ import json
 import shutil
 
 from app.models import Script
+from app.tts import synthesize
 
 NAME = "tts"
 DESCRIPTION = "Sprachausgabe wird erzeugt"
@@ -24,7 +25,13 @@ async def run(ctx) -> None:
     script = Script.model_validate_json(ctx.path("script.json").read_text(encoding="utf-8"))
     clips_dir = ctx.path("clips")
     ctx.path("clips/manifest.json").unlink(missing_ok=True)
-    clips = await ctx.tts.synthesize(script, clips_dir)
+    total = sum(1 for _ in script.iter_lines())
+    await ctx.notify(NAME, f"Sprachausgabe startet ({ctx.tts.name}, {len(script.chapters)} Kapitel, {total} Zeilen)")
+
+    async def progress(text: str) -> None:
+        await ctx.notify(NAME, text, log=False)
+
+    clips = await synthesize(ctx.tts, script, clips_dir, progress)
     manifest = [
         {"file": c.path.name, "chapter": c.chapter, "speaker": c.speaker} for c in clips
     ]

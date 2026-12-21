@@ -102,7 +102,7 @@ def problems(result: GraphPlanResult, count: int, revising: bool, has_base: bool
 def _clean(result: GraphPlanResult) -> dict:
     data = result.model_dump()
     for part in data["parts"]:
-        part["builds_on"] = sorted(set(part["builds_on"]))
+        part["builds_on"] = list(dict.fromkeys(part["builds_on"]))  # keep the order: the first parent gets `kind`
         part["links"] = list(dict.fromkeys(part["links"]))
         part["covers"] = proposals.clean_list(part["covers"], proposals.MAX_COVERS)
         part["sources"] = proposals.clean_list(part["sources"], proposals.MAX_SOURCES)
@@ -151,8 +151,11 @@ async def run(ctx) -> None:
     tools = read_tools(graph, ctx.settings.episodes_dir) + tag_tools(graph)
     known_ids = {n["id"] for n in graph.nodes()} - gone
     session_id, found = None, []
+    await ctx.notify(NAME, "Claude plant die Folgen" + (" (Überarbeitung)" if revising else ""))
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        result = await ctx.claude.run(ClaudeCall(
+        if found:
+            await ctx.notify(NAME, f"Planung, Versuch {attempt} von {MAX_ATTEMPTS}: {proposals.retry_reason(found)}")
+        result = await ctx.run_claude(ClaudeCall(
             prompt=prompt, cwd=ctx.job_dir, tools=TOOLS, system_append=ctx.blocks["system"], custom_tools=tools,
             output_schema=json_schema(GraphPlanResult), max_turns=MAX_TURNS, model=model, resume=session_id,
             label="Planung" if attempt == 1 else "Planung (Nachbesserung)",
@@ -175,6 +178,7 @@ async def run(ctx) -> None:
             "Mit „Fortsetzen“ erneut versuchen.", "\n".join(found))
 
     data = _clean(plan_result)
+    await ctx.notify(NAME, f"{len(data['parts'])} Knoten werden angelegt")
     replacement = proposals.remove_planned(graph, origin, base["id"] if base else None)  # replaced; produced/touched ones stay
     node_options = option_dict(options)
     ids: list[str | None] = [base["id"] if base else None]  # index 0 = the base node

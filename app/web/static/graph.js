@@ -2,7 +2,8 @@
 // - filters: tag (a parent tag includes its sub-tags), search, focus mode (a node and its neighbours)
 // - tapping a node opens its panel (side panel on desktop, bottom sheet on phones), a server-rendered
 //   fragment from /graph/nodes/<id>/panel whose forms are handled by nodes.js
-// - running expansions / plans are polled, so new nodes appear when they are done
+// - running expansions / plans / episodes are polled: new nodes appear when they are done, and the status line
+//   and the node panel show the step, message, activity and elapsed time of every running or queued job
 (function () {
   "use strict";
 
@@ -27,7 +28,67 @@
   }
 
   const state = { data: null, cy: null, selected: "", focus: root.dataset.focus || "", depth: 2,
-                  tag: root.dataset.tag || "", query: "", jobsKey: "", poll: null };
+                  tag: root.dataset.tag || "", query: "", jobsKey: "", poll: null, statusBase: "" };
+
+  // --- running jobs: status line and panel -------------------------------------------------------------------
+
+  const clock = (seconds) => {
+    seconds = Math.max(0, Math.floor(seconds));
+    const h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60), s = seconds % 60;
+    const mm = h ? String(m).padStart(2, "0") : String(m);
+    return (h ? h + ":" : "") + mm + ":" + String(s).padStart(2, "0");
+  };
+  const since = (iso) => (iso ? (Date.now() - new Date(iso).getTime()) / 1000 : null);
+  const KIND_NAMES = { episode: "Folge", plan: "Planung", expand: "Erweitern" };
+  const liveJobs = () => (state.data && state.data.live) || [];
+
+  const times = (job) => {
+    const t = since(job.stage_started_at), total = since(job.started_at);
+    return t === null ? "" : `Dieser Schritt: ${clock(t)}` + (total !== null ? ` · Gesamt: ${clock(total)}` : "");
+  };
+
+  // One job for the panel, a line each: step, message, activity, elapsed time.
+  function liveLines(job) {
+    const lines = [job.step_text];
+    if (job.status === "running") lines.push(job.message, job.activity, times(job));
+    return lines.filter(Boolean).join("\n");
+  }
+
+  function paintStatus() {
+    if (statusLine.classList.contains("toast")) return;
+    const running = liveJobs().filter((j) => j.status === "running");
+    const queued = liveJobs().filter((j) => j.status === "queued");
+    // the step first, the title last: on a phone the line is cut at the end
+    const lines = running.slice(0, 2).map((j) => {
+      const step = j.stage_index ? `${j.stage_label} ${j.stage_index}/${j.stage_count}` : j.step_text;
+      const t = since(j.stage_started_at);
+      return `⏳ ${[step, t !== null && clock(t), `${KIND_NAMES[j.kind] || ""} „${j.title}“`].filter(Boolean).join(" · ")}`;
+    });
+    const more = running.length - lines.length;
+    if (more > 0) lines.push(`+ ${more} weitere laufen`);
+    if (queued.length) lines.push(`${queued.length} wartend`);
+    // one line each (cut with "…" by the CSS), so the status covers as little of the graph as possible
+    statusLine.replaceChildren(...[state.statusBase, ...lines].filter(Boolean).map((line) => {
+      const row = document.createElement("span");
+      row.textContent = line;
+      return row;
+    }));
+  }
+
+  function paintPanel() {
+    for (const slot of panel.querySelectorAll("[data-live-job]")) {
+      const job = liveJobs().find((j) => j.id === slot.dataset.liveJob);
+      const text = slot.querySelector("[data-live-text]");
+      const staticText = slot.querySelector("[data-static-message]");
+      if (staticText) staticText.hidden = Boolean(job);  // the live lines replace the message from the page
+      if (!job) { if (slot.hasAttribute("data-job-line")) text.textContent = ""; else slot.hidden = true; continue; }
+      slot.hidden = false;
+      text.textContent = liveLines(job);
+    }
+  }
+
+  function paintLive() { paintStatus(); paintPanel(); }
+  setInterval(paintLive, 1000);
 
   // --- sizing ---------------------------------------------------------------------------------
 
@@ -36,6 +97,11 @@
     const tabHeight = tabbar && getComputedStyle(tabbar).display !== "none" ? tabbar.offsetHeight : 0;
     const top = root.getBoundingClientRect().top;
     root.style.height = Math.max(340, window.innerHeight - top - tabHeight - 12) + "px";
+    // The CSS lets the canvas fill the page. Should it be missing (an outdated style.css), give the canvas a
+    // height of its own, or the graph would be drawn into an invisible, 0 px high box.
+    if (canvas.clientHeight < 100) {
+      canvas.style.height = Math.max(340, window.innerHeight - canvas.getBoundingClientRect().top - tabHeight - 12) + "px";
+    }
     if (state.cy) state.cy.resize();
   }
 
@@ -193,9 +259,10 @@
     focusBar.hidden = !state.focus;
     $("[data-focus-depth]").textContent = state.depth;
     const count = visible.size;
-    if (!count) statusLine.textContent = "Keine Knoten mit diesem Filter.";
-    else if (state.tag || state.focus) statusLine.textContent = `${count} von ${state.data.nodes.length} Knoten sichtbar.`;
-    else statusLine.textContent = "";
+    if (!count) state.statusBase = "Keine Knoten mit diesem Filter.";
+    else if (state.tag || state.focus) state.statusBase = `${count} von ${state.data.nodes.length} Knoten sichtbar.`;
+    else state.statusBase = "";
+    paintStatus();
     updateUrl();
   }
 
@@ -214,7 +281,8 @@
     });
     if (query) {
       const n = state.cy.nodes(".match").length;
-      statusLine.textContent = n ? `${n} Treffer – Enter wählt den ersten.` : "Keine Treffer.";
+      state.statusBase = n ? `${n} Treffer – Enter wählt den ersten.` : "Keine Treffer.";
+      paintStatus();
     }
   }
 
@@ -242,6 +310,7 @@
       const scroll = panel.scrollTop;
       panelContent.innerHTML = await response.text();
       panel.scrollTop = scroll;
+      paintPanel();
     } catch (e) {
       panelContent.innerHTML = '<p class="form-msg error">Der Knoten konnte nicht geladen werden.</p>';
     }
@@ -294,6 +363,7 @@
       if (data.nodes.some((n) => n.id === state.selected)) loadPanel(state.selected);
       else closePanel();
     }
+    paintLive();
     schedulePoll();
     toast(message);
   }
@@ -312,7 +382,7 @@
 
   function schedulePoll() {
     clearTimeout(state.poll);
-    const jobs = state.data.jobs || [];
+    const jobs = liveJobs();
     const key = jobs.map((j) => j.id + j.status).join(",");
     if (!jobs.length) {
       if (state.jobsKey) { state.jobsKey = ""; }
@@ -323,12 +393,15 @@
       let data;
       try { data = await loadData(); } catch (e) { schedulePoll(); return; }
       const rebuilt = topology(state.data) !== topology(data);
-      const panelChanged = state.selected && JSON.stringify([state.data.jobs, state.data.nodes.find((n) => n.id === state.selected)])
-        !== JSON.stringify([data.jobs, data.nodes.find((n) => n.id === state.selected)]);
+      // the panel is rebuilt only when a job appears, ends or changes its status (not for every activity line)
+      const jobKey = (d) => JSON.stringify((d.live || []).map((j) => [j.id, j.status]));
+      const panelChanged = state.selected && JSON.stringify([jobKey(state.data), state.data.nodes.find((n) => n.id === state.selected)])
+        !== JSON.stringify([jobKey(data), data.nodes.find((n) => n.id === state.selected)]);
       state.data = data;
       syncElements(rebuilt);
       if (rebuilt) render({ layout: true, fit: false });
       if (panelChanged) loadPanel(state.selected);
+      paintLive();
       schedulePoll();
     }, 4000);
   }
@@ -417,6 +490,15 @@
     panel.addEventListener("ajax-done", (event) => { event.preventDefault(); refresh(event.detail.message); });
 
     window.addEventListener("resize", sizeCanvas);
+    // on phones the status line above the canvas comes and goes with running jobs: the canvas follows
+    // (and when the panel's content arrives and the canvas shrinks, the selected node is centred again)
+    let lastHeight = canvas.clientHeight;
+    if (window.ResizeObserver) new ResizeObserver(() => {
+      state.cy.resize();
+      const changed = Math.abs(canvas.clientHeight - lastHeight) > 4;
+      lastHeight = canvas.clientHeight;
+      if (changed && !panel.hidden && state.selected) centerOn(state.selected);
+    }).observe(canvas);
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
       state.cy.style(buildStyle());
       buildLegend();

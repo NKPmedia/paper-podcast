@@ -1,0 +1,22 @@
+{# Live progress of an active job. Server-rendered; app.js keeps the [data-field] parts current from status.json. #}
+{% macro block(p) %}
+<div class="progress-block" data-progress>
+  <p class="progress-step" data-field="step">{{ p.step_text }}</p>
+  <p class="progress" data-field="message" aria-live="polite"{% if not p.message %} hidden{% endif %}>{{ p.message }}</p>
+  <p class="activity" data-field="activity"{% if not p.activity %} hidden{% endif %}>{{ p.activity }}</p>
+  <p class="hint progress-times" data-field="times"{% if p.status != "running" %} hidden{% endif %}>
+    <span data-since="{{ p.stage_started_at or '' }}" data-prefix="Dieser Schritt: ">Dieser Schritt läuft …</span> ·
+    <span data-since="{{ p.started_at or '' }}" data-prefix="Gesamt: ">Gesamt …</span>
+  </p>
+</div>
+{% endmacro %}
+
+{# One compact line group for a row of the episode list. #}
+{% macro row(p) %}
+<div class="job-progress" data-progress>
+  <span class="job-step" data-field="step">{{ p.step_text }}</span>
+  <span class="job-note muted" data-field="message"{% if not p.message %} hidden{% endif %}>{{ p.message }}</span>
+  <span class="job-note activity" data-field="activity"{% if not p.activity %} hidden{% endif %}>{{ p.activity }}</span>
+  <span class="job-note hint" data-field="times"{% if p.status != "running" %} hidden{% endif %}><span data-since="{{ p.stage_started_at or '' }}" data-prefix="Schritt: "></span> · <span data-since="{{ p.started_at or '' }}" data-prefix="Gesamt: "></span></span>
+</div>
+{% endmacro %}

@@ -95,7 +95,7 @@ async def run(ctx, notify_stage: str) -> None:
             max_questions=MAX_QUESTIONS, searches=MAX_SEARCHES, language_name=opts.language.english_name,
         )
         model = ctx.settings.research_main_model
-        result = await ctx.claude.run(ClaudeCall(
+        result = await ctx.run_claude(ClaudeCall(
             prompt=prompt, cwd=ctx.job_dir, tools=TOOLS, system_append=ctx.blocks["system"],
             output_schema=json_schema(ClarificationRequest), max_turns=MAX_TURNS, model=model,
             label="Rückfragen prüfen",

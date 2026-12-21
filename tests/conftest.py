@@ -131,6 +131,10 @@ class FakeClaude:
 
     async def run(self, call: ClaudeCall) -> ClaudeResult:
         self.calls.append(call)
+        if call.on_activity:  # what the real runner reports at the start of a call
+            maybe = call.on_activity("Claude denkt nach …")
+            if inspect.isawaitable(maybe):
+                await maybe
         output = self.responses[call.output_schema["schema"]["title"]].pop(0)
         if callable(output):
             output = output(call)
@@ -156,11 +160,16 @@ class FakeTTS:
     def __init__(self):
         self.calls = 0
 
-    async def synthesize(self, script: Script, out_dir: Path) -> list[Clip]:
+    async def synthesize(self, script: Script, out_dir: Path, progress=None) -> list[Clip]:
         self.calls += 1
         out_dir.mkdir(parents=True, exist_ok=True)
         clips = []
-        for ci, li, line in script.iter_lines():
+        total = sum(1 for _ in script.iter_lines())
+        for n, (ci, li, line) in enumerate(script.iter_lines(), 1):
+            if progress:
+                maybe = progress(f"Zeile {n} von {total}")
+                if inspect.isawaitable(maybe):
+                    await maybe
             path = out_dir / f"c{ci:02d}_l{li:03d}.mp3"
             freq = 440 if line.speaker == "host" else 220
             subprocess.run(

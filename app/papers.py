@@ -13,6 +13,7 @@ research agent reads papers from local files instead. Order of attempts:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import io
 import json
 import ipaddress
@@ -20,6 +21,7 @@ import logging
 import re
 import socket
 import textwrap
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -380,7 +382,10 @@ async def download_all(
     timeout_s: int,
     client: httpx.AsyncClient | None = None,
     check_urls: bool = True,
+    progress: Callable[[int, int, RankedCandidate], Awaitable[None] | None] | None = None,
 ) -> list[PaperFile]:
+    """Download the candidates, three at a time. ``progress(number, total, candidate)`` is called as each
+    download starts (numbered in the order of the list)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     own_client = client is None
     client = client or httpx.AsyncClient(timeout=timeout_s, headers={"User-Agent": USER_AGENT})
@@ -388,11 +393,18 @@ async def download_all(
         downloader = PaperDownloader(client, max_bytes, max_chars, check_urls)
         semaphore = asyncio.Semaphore(3)
 
-        async def one(candidate):
+        async def one(number, candidate):
             async with semaphore:
+                if progress:
+                    try:
+                        maybe = progress(number, len(candidates), candidate)
+                        if inspect.isawaitable(maybe):
+                            await maybe
+                    except Exception:  # a display problem must not fail the download
+                        log.warning("download progress callback failed", exc_info=True)
                 return await downloader.download(candidate, out_dir)
 
-        return list(await asyncio.gather(*(one(c) for c in candidates)))
+        return list(await asyncio.gather(*(one(i, c) for i, c in enumerate(candidates, 1))))
     finally:
         if own_client:
             await client.aclose()

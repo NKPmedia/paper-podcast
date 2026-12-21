@@ -1,8 +1,9 @@
 {% extends "base.html" %}
 {% block title %}{{ job.display_title }} · {{ settings.podcast_name }}{% endblock %}
-{% block head %}<script src="/static/nodes.js" defer></script>{% endblock %}
+{% block head %}<script src="{{ asset("nodes.js") }}" defer></script>{% endblock %}
 {% block content %}
-<section class="card" data-episode-status="/episodes/{{ job.id }}/status.json" data-status="{{ job.status }}">
+{% import "_progress.html" as prog %}
+<section class="card" data-episode-status="/episodes/{{ job.id }}/status.json" data-status="{{ job.status }}" data-stage="{{ job.stage }}">
   <p class="muted"><a href="/graph{% if base %}?focus={{ base.id }}{% endif %}">← Graph</a>{% if base %} · Ausgangsknoten: <a href="{% if base.job_id %}/episodes/{{ base.job_id }}{% else %}/graph?focus={{ base.id }}{% endif %}">{{ base.title }}</a>{% endif %}</p>
   <h1>{{ job.display_title }}</h1>
   {% if job.kind == "plan" %}<p class="muted">Ziel: {{ job.topic }}</p>{% endif %}
@@ -14,14 +15,14 @@
   {% if job.active or job.status in ("failed", "cancelled") %}
   <ol class="stages">
     {% for stage, done in stages %}
-    <li class="{% if done and not (job.status == 'failed' and job.stage == stage) %}done{% elif job.stage == stage and job.status == 'running' %}current{% elif job.stage == stage and job.status == 'failed' %}failed{% endif %}">{{ stage_labels[stage] }}</li>
+    <li data-stage="{{ stage }}" class="{% if done and not (job.status == 'failed' and job.stage == stage) %}done{% elif job.stage == stage and job.status == 'running' %}current{% elif job.stage == stage and job.status == 'failed' %}failed{% endif %}">{{ stage_labels[stage] }}</li>
     {% endfor %}
   </ol>
   {% endif %}
 
   {% if job.active %}
-  <p class="progress" data-field="message" aria-live="polite">{{ job.message or "Wartet auf den Start …" }}</p>
-  <p class="hint">{% if job.status == "running" and job.started_at %}<span data-elapsed="{{ job.started_at }}">läuft seit …</span> · {% endif %}{% if job.kind == "plan" %}Eine Planung mit gründlicher Recherche dauert meist 15–30 Minuten.{% else %}Vorschläge sind meist in 1–3 Minuten da, auch wenn gerade eine Folge entsteht.{% endif %} Du kannst die App schließen.</p>
+  {{ prog.block(progress) }}
+  <p class="hint">{% if job.kind == "plan" %}Eine Planung mit gründlicher Recherche dauert meist 15–30 Minuten.{% else %}Vorschläge sind meist in 1–3 Minuten da, auch wenn gerade eine Folge entsteht.{% endif %} Du kannst die App schließen.</p>
   <div class="actions">
     <form method="post" action="/episodes/{{ job.id }}/cancel" data-confirm="Wirklich abbrechen? Bereits fertige Schritte bleiben erhalten."><input type="hidden" name="csrf" value="{{ csrf }}"><button>Abbrechen</button></form>
   </div>

@@ -109,6 +109,8 @@ async def run(ctx) -> None:
 
         previous_chapter = None
         for i, clip in enumerate(manifest):
+            if i % 10 == 0:  # not every clip: each one takes a fraction of a second
+                await ctx.notify(NAME, f"Clips werden zusammengefügt: {i + 1} von {len(manifest)}", log=False)
             if previous_chapter is not None:
                 pause = settings.pause_chapter_ms if clip["chapter"] != previous_chapter else settings.pause_line_ms
                 pcm += silence(pause)
@@ -148,6 +150,7 @@ async def run(ctx) -> None:
             encoding="utf-8",
         )
 
+        await ctx.notify(NAME, "Lautheit wird gemessen und angeglichen")
         ln = loudnorm_params(full, settings.target_lufs)
         loudnorm = (
             f"loudnorm=I={settings.target_lufs}:TP=-1.5:LRA=11"
@@ -169,6 +172,7 @@ async def run(ctx) -> None:
             "-id3v2_version", "3", "-write_id3v1", "1",
             str(out_tmp),
         ]
+        await ctx.notify(NAME, "MP3 wird geschrieben (mit Kapitelmarken und Cover)")
         ffmpeg(*args)
         out_tmp.rename(ctx.path("episode.mp3"))
     finally:

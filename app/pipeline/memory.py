@@ -104,8 +104,9 @@ async def run(ctx) -> None:
     graph_tools = read_tools(ctx.graph, ctx.settings.episodes_dir)
     if node:
         graph_tools += tag_tools(ctx.graph) + link_tools(ctx.graph, node["id"])
+    await ctx.notify(NAME, "Claude fasst die Folge zusammen" + (", vergibt Tags und verknüpft sie" if node else ""))
     try:
-        result = await ctx.claude.run(ClaudeCall(
+        result = await ctx.run_claude(ClaudeCall(
             prompt=prompt, cwd=ctx.job_dir, tools=[], system_append=ctx.blocks["system"],
             custom_tools=graph_tools,
             output_schema=json_schema(EpisodeMemory), max_turns=MAX_TURNS, model=model,
@@ -120,6 +121,7 @@ async def run(ctx) -> None:
     memory["references"] = [r.model_dump() for r in script.episode_references if r.id in known_ids]
     memory["language"] = opts.language.value
     if node:
+        await ctx.notify(NAME, "Tags und Verknüpfungen werden eingetragen")
         try:
             update_graph(ctx, node, script, memory)
         except Exception as exc:  # the graph is a bonus; the memory file below is what counts

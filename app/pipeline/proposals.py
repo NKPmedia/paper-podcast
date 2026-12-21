@@ -162,3 +162,14 @@ def describe_text(settings, graph: GraphStore, node: dict, limit: int = 3500) ->
         lines.append("It builds on: " + "; ".join(p["title"] for p in d["parents"]))
     text = "\n".join(lines)
     return text if len(text) <= limit else text[:limit].rstrip() + " …"
+
+
+def retry_reason(found: list[str]) -> str:
+    """Why a proposal or plan attempt is repeated, in German (the problems are written for Claude)."""
+    reasons = []
+    for needle, text in (("exactly", "falsche Anzahl"), ("between", "falsche Anzahl"),
+                         ("builds_on", "ungültige Verbindungen"), ("not an existing node", "Verweise auf unbekannte Knoten"),
+                         ("has no", "Titel oder Thema fehlt"), ("schema", "Antwort im falschen Format")):
+        if any(needle in p for p in found) and text not in reasons:
+            reasons.append(text)
+    return ", ".join(reasons) or "unvollständige Antwort"

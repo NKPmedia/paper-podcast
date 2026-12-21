@@ -1,8 +1,9 @@
 {% extends "base.html" %}
 {% block title %}{{ job.display_title }} · {{ settings.podcast_name }}{% endblock %}
-{% block head %}<script src="/static/nodes.js" defer></script>{% endblock %}
+{% block head %}<script src="{{ asset("nodes.js") }}" defer></script>{% endblock %}
 {% block content %}
-<section class="card" data-episode-status="/episodes/{{ job.id }}/status.json" data-status="{{ job.status }}">
+{% import "_progress.html" as prog %}
+<section class="card" data-episode-status="/episodes/{{ job.id }}/status.json" data-status="{{ job.status }}" data-stage="{{ job.stage }}">
   <p class="muted"><a href="/">← Alle Episoden</a></p>
   <h1>{{ job.display_title }}</h1>
   {% if job.title %}<p class="muted">Thema: {{ job.topic }}</p>{% endif %}
@@ -15,14 +16,14 @@
   {% if job.active or job.status in ("failed", "cancelled", "waiting") %}
   <ol class="stages">
     {% for stage, done in stages %}
-    <li class="{% if done and not (job.status == 'failed' and job.stage == stage) %}done{% elif job.stage == stage and job.status in ('running', 'waiting') %}current{% elif job.stage == stage and job.status == 'failed' %}failed{% endif %}">{{ stage_labels[stage] }}</li>
+    <li data-stage="{{ stage }}" class="{% if done and not (job.status == 'failed' and job.stage == stage) %}done{% elif job.stage == stage and job.status in ('running', 'waiting') %}current{% elif job.stage == stage and job.status == 'failed' %}failed{% endif %}">{{ stage_labels[stage] }}</li>
     {% endfor %}
   </ol>
   {% endif %}
 
   {% if job.active %}
-  <p class="progress" data-field="message" aria-live="polite">{{ job.message or "Wartet auf den Start …" }}</p>
-  <p class="hint">{% if job.status == "running" and job.started_at %}<span data-elapsed="{{ job.started_at }}">läuft seit …</span> · {% endif %}Eine Episode dauert meist 10–40 Minuten. Du kannst die App schließen – die Folge wird auf dem Server fertig, und mit eingeschalteten <a href="/more#mitteilungen">Mitteilungen</a> meldet sich die App, sobald sie da ist oder Claude Rückfragen hat.</p>
+  {{ prog.block(progress) }}
+  <p class="hint">Eine Episode dauert meist 10–40 Minuten. Du kannst die App schließen – die Folge wird auf dem Server fertig, und mit eingeschalteten <a href="/more#mitteilungen">Mitteilungen</a> meldet sich die App, sobald sie da ist oder Claude Rückfragen hat.</p>
   <div class="actions">
     <form method="post" action="/episodes/{{ job.id }}/cancel" data-confirm="Episode wirklich abbrechen? Bereits fertige Schritte bleiben erhalten und können später fortgesetzt werden."><input type="hidden" name="csrf" value="{{ csrf }}"><button>Abbrechen</button></form>
   </div>
