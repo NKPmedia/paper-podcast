@@ -87,7 +87,8 @@ def _describe(entry: dict) -> tuple[str, str, str]:
         if tokens["total"]:
             parts.append(f"{fmt_tokens(tokens['total'])} Tokens")
         for key, label in (("candidates", "Kandidaten"), ("selected", "ausgewählt"), ("sources", "Quellen"),
-                           ("words", "Wörter"), ("questions", "Fragen")):
+                           ("words", "Wörter"), ("questions", "Fragen"),
+                           ("proposed", "Vorschläge"), ("planned", "Folgen geplant")):
             if entry.get(key) is not None:
                 parts.append(f"{entry[key]} {label}")
         if entry.get("skills_used"):
@@ -151,6 +152,13 @@ def _describe(entry: dict) -> tuple[str, str, str]:
         problems = list((entry.get("plot_errors") or {}).values()) + list(entry.get("latex_errors") or [])
         text = "Handout gesetzt" + (f" nach {len(problems)} Korrektur(en)" if problems else "")
         return ("warn" if problems else "info"), text, "\n\n".join(problems)
+    if event == "expand":
+        return "done", f"{entry.get('created', 0)} Vorschläge angelegt", ""
+    if event == "graph_plan":
+        text = f"Planung „{entry.get('title', '')}“: {entry.get('parts', 0)} Folgen geplant"
+        if entry.get("fixed"):
+            text += f", {entry['fixed']} schon vorhanden"
+        return "done", text, ""
     if event == "episode":
         return "done", f"Episode fertig: {_seconds(entry.get('duration_seconds'))} Audio", ""
     return "muted", str(event), ""

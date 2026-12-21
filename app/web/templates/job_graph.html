@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block title %}{{ job.display_title }} · {{ settings.podcast_name }}{% endblock %}
+{% block content %}
+<section class="card" data-episode-status="/episodes/{{ job.id }}/status.json" data-status="{{ job.status }}">
+  <p class="muted"><a href="/graph{% if base %}?focus={{ base.id }}{% endif %}">← Graph</a></p>
+  <h1>{{ job.display_title }}</h1>
+  <p class="muted">{% if job.kind == "plan" %}Ziel: {{ job.topic }}{% elif base %}Ausgangsknoten: {{ base.title }}{% endif %}</p>
+  <p class="meta">
+    <span class="badge {{ job.status }}" data-field="status">{{ status_labels[job.status] }}</span>
+    {{ kind_label }}{% if job.message and not job.active %} · {{ job.message }}{% endif %} · {{ job.created_at | time }}
+  </p>
+
+  {% if job.active or job.status in ("failed", "cancelled") %}
+  <ol class="stages">
+    {% for stage, done in stages %}
+    <li class="{% if done and not (job.status == 'failed' and job.stage == stage) %}done{% elif job.stage == stage and job.status == 'running' %}current{% elif job.stage == stage and job.status == 'failed' %}failed{% endif %}">{{ stage_labels[stage] }}</li>
+    {% endfor %}
+  </ol>
+  {% endif %}
+
+  {% if job.active %}
+  <p class="progress" data-field="message" aria-live="polite">{{ job.message or "Wartet auf den Start …" }}</p>
+  <p class="hint">{% if job.status == "running" and job.started_at %}<span data-elapsed="{{ job.started_at }}">läuft seit …</span> · {% endif %}{% if job.kind == "plan" %}Eine Planung mit gründlicher Recherche dauert meist 15–30 Minuten.{% else %}Vorschläge sind meist in 1–3 Minuten da, auch wenn gerade eine Folge entsteht.{% endif %} Du kannst die App schließen.</p>
+  <div class="actions">
+    <form method="post" action="/episodes/{{ job.id }}/cancel" data-confirm="Wirklich abbrechen? Bereits fertige Schritte bleiben erhalten."><input type="hidden" name="csrf" value="{{ csrf }}"><button>Abbrechen</button></form>
+  </div>
+  {% elif job.status in ("failed", "cancelled") %}
+  <p>{% if job.status == "failed" %}Beim Schritt <b>{{ stage_labels.get(job.stage, "Start") }}</b> ist ein Fehler aufgetreten.{% else %}Der Auftrag wurde abgebrochen.{% endif %} <b>Fortsetzen</b> macht an dieser Stelle weiter.</p>
+  {% if job.error %}
+  {% set error_message, error_details = job.error | split_error %}
+  <div class="flash error" role="alert">{{ error_message }}</div>
+  {% if error_details %}<details><summary>Technische Details (Fehlertext und Stacktrace)</summary><pre class="error-box">{{ error_details }}</pre></details>{% endif %}
+  {% endif %}
+  <div class="actions">
+    <form method="post" action="/episodes/{{ job.id }}/retry"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">Fortsetzen</button></form>
+  </div>
+  {% endif %}
+</section>
+
+{% if result %}
+<section class="card">
+  {% if job.kind == "plan" %}
+  <h2>{{ result.title }}</h2>
+  <p>{{ result.arc }}</p>
+  {% if result.changes %}<p><strong>Geändert:</strong> {{ result.changes }}</p>{% endif %}
+  <p class="muted">{{ result.rationale }}</p>
+  <h3>Geplante Folgen ({{ items | length }})</h3>
+  {% else %}
+  <h2>{{ result.nodes | length }} Vorschläge{% if base %} für „{{ base.title }}“{% endif %}</h2>
+  <p>{{ result.rationale }}</p>
+  {% endif %}
+  <ol class="follow-ups">
+    {% for item in items %}
+    <li>
+      {% if item.node and item.node.job_id %}<a href="/episodes/{{ item.node.job_id }}"><strong>{{ item.node.title }}</strong></a>{% elif item.node %}<a href="/graph?focus={{ item.node.id }}"><strong>{{ item.node.title }}</strong></a>{% else %}<strong>{{ item.title }}</strong>{% endif %}
+      {% if item.node %}<span class="badge {{ item.node.status }}">{{ status_labels.get(item.node.status, "geplant") }}</span>{% else %}<span class="badge">entfernt</span>{% endif %}
+      {% if item.kind %}<span class="badge">{{ edge_labels[item.kind] }}</span>{% endif %}
+      {% if item.node and item.node.status == "planned" and item.node.options %}<span class="badge">Recherche {{ depths.get(item.node.options.get("research_depth"), "Normal") }}</span>{% endif %}
+      <br><span class="muted">{{ item.goal }}</span>
+      {% if item.why %}<br><span class="muted">{{ item.why }}</span>{% endif %}
+      {% if item.tags %}<br>{% for t in item.tags %}<span class="badge">{{ t }}</span> {% endfor %}{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  {% if result.fixed %}
+  <h3>Schon produziert</h3>
+  <ul>{% for f in result.fixed %}<li>{{ f.title }} <span class="badge">{{ status_labels.get(f.status, f.status) }}</span></li>{% endfor %}</ul>
+  {% endif %}
+</section>
+
+{% if job.kind == "plan" and not job.active %}
+<section class="card">
+  <h2>Planung anpassen</h2>
+  <p class="hint">Beschreibe, was sich ändern soll. Die Recherche wird wiederverwendet; nur noch geplante Folgen werden neu geplant, schon produzierte bleiben.</p>
+  <form method="post" action="/episodes/{{ job.id }}/revise">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="instruction" class="sr-only">Änderungswunsch</label>
+    <textarea name="instruction" id="instruction" rows="3" maxlength="3000" required></textarea>
+    <div class="actions"><button class="primary">Planung anpassen</button></div>
+  </form>
+</section>
+{% endif %}
+{% endif %}
+
+{% if timeline %}
+<details class="card" {% if job.status == "failed" %}open{% endif %}>
+  <summary><h2>Ablauf</h2></summary>
+  <ol class="timeline">
+    {% for row in timeline %}
+    <li class="{{ row.kind }}"><span class="ts">{{ row.time }}</span> <span class="text">{{ row.text }}</span>
+      {% if row.detail %}<details><summary>Details</summary><pre class="error-box">{{ row.detail }}</pre></details>{% endif %}</li>
+    {% endfor %}
+  </ol>
+</details>
+{% endif %}
+
+{% if not job.active %}
+<details class="card">
+  <summary><h2>Verwalten</h2></summary>
+  <form method="post" action="/episodes/{{ job.id }}/retry" class="inline-select" data-confirm="Die gewählten Schritte und alle danach werden neu erzeugt; noch geplante Knoten dieses Auftrags werden ersetzt. Fortfahren?">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="sr-only" for="from_stage">Neu erzeugen ab</label>
+    <select name="from_stage" id="from_stage">{% for s in stage_names %}<option value="{{ s }}" {% if loop.last %}selected{% endif %}>ab {{ stage_labels[s] }}</option>{% endfor %}</select>
+    <button>Neu erzeugen</button>
+  </form>
+  <form method="post" action="/episodes/{{ job.id }}/delete" data-confirm="Diesen Auftrag löschen? Die vorgeschlagenen Knoten bleiben im Graphen."><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger">Auftrag löschen</button></form>
+</details>
+{% endif %}
+{% endblock %}

@@ -38,7 +38,7 @@ from app.tts import TTS_LABELS, resolve_tts
 from app.pipeline import clarify
 from app.pipeline.research import PROFILES, depth_hint
 from app import library
-from app.pipeline import STAGE_ARTIFACTS, prompt_context, slugify, stages_for
+from app.pipeline import STAGE_ARTIFACTS, prompt_context, slugify, stages_for, stages_of_kind
 from app.prompts import BLOCK_DESCRIPTIONS, BLOCK_TITLES, PromptStore
 from app.skills import STAGES as SKILL_STAGES
 from app.skills import MAX_ZIP_BYTES, SkillError, SkillStore
@@ -50,7 +50,8 @@ log = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).resolve().parent
 STAGE_LABELS = {"research": "Recherche", "script": "Skript", "handout": "Handout", "tts": "Sprachausgabe", "audio": "Audio",
-                "memory": "Verknüpfung"}
+                "memory": "Verknüpfung", "graph_plan": "Planung", "expand": "Vorschläge"}
+KIND_LABELS = {"episode": "Folge", "plan": "Planung", "expand": "Erweitern"}
 STATUS_LABELS = {
     "queued": "Wartet",
     "running": "Läuft",
@@ -601,7 +602,7 @@ def create_app(
                 text = "Ein Prompt-Zusatz gehört zu einem Block, den es nicht mehr gibt. Bitte die Seite neu laden."
             flash(request, f"Konnte die Episode nicht anlegen: {text}", "error")
             return redirect("/new")
-        waiting = sum(1 for j in store.list(200, kind=None) if j.active and j.id != job.id)
+        waiting = sum(1 for j in store.list(200, kind=None) if j.active and j.kind != "expand" and j.id != job.id)
         flash(request, f"Episode angelegt – {waiting} Job(s) sind vor ihr in der Warteschlange." if waiting
               else "Episode angelegt – sie startet jetzt.")
         return redirect(f"/episodes/{job.id}")
@@ -615,12 +616,32 @@ def create_app(
         except JobError:
             return None, None
 
+    def graph_job_page(request: Request, job, job_dir: Path) -> Response:
+        """The page of a plan or expand job: stages, the proposed nodes (with their current state), the log."""
+        result = service.result(job.id)
+        proposed = (result or {}).get("parts" if job.kind == "plan" else "nodes", [])
+        items = [{**item, "node": graph.get(item.get("node_id", ""))} for item in proposed]
+        base_id = (result or {}).get("base_node_id" if job.kind == "plan" else "node_id")
+        if base_id is None:  # not finished yet: the base node is in the request
+            req = _read_json(job_dir / ("plan_request.json" if job.kind == "plan" else "expand_request.json"), {})
+            base_id = req.get("base_node_id" if job.kind == "plan" else "node_id")
+        names = stages_of_kind(job.kind)
+        return render(
+            request, "job_graph.html", job=job, result=result, items=items,
+            base=graph.get(base_id) if base_id else None, edge_labels=EDGE_LABELS, depths=DEPTH_LABELS,
+            lengths=LENGTH_LABELS, kind_label=KIND_LABELS[job.kind], stage_names=names,
+            stages=[(s, (job_dir / STAGE_ARTIFACTS[s]).exists()) for s in names],
+            timeline=timeline(read_log(job_dir), tz),
+        )
+
     @app.get("/episodes/{job_id}")
     async def episode(request: Request, job_id: str):
         require_user(request)
         job, job_dir = load_job(job_id)
         if job is None:
             return render(request, "error.html", 404, message="Episode nicht gefunden.")
+        if job.kind != "episode":
+            return graph_job_page(request, job, job_dir)
         request_data = _read_json(job_dir / "request.json", {})
         job_stages = stages_for(request_data.get("request", {}).get("options", {}).get("handout", False))
         research_md = job_dir / "research.md"
@@ -710,6 +731,12 @@ def create_app(
         await job_action(
             request, job_id, lambda form: service.retry(job_id, form.get("from_stage") or None)
         )
+        return redirect(f"/episodes/{job_id}")
+
+    @app.post("/episodes/{job_id}/revise")
+    async def revise(request: Request, job_id: str):
+        """"Planung anpassen": the plan is made again with the listener's instruction; the research is reused."""
+        await job_action(request, job_id, lambda form: service.revise_plan(job_id, str(form.get("instruction", ""))))
         return redirect(f"/episodes/{job_id}")
 
     @app.post("/episodes/{job_id}/answers")

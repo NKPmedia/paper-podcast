@@ -11,7 +11,7 @@ Subscriptions live in ``<data>/push_subscriptions.json``. A push service answeri
 removed then.
 
 ``PushNotifier`` is a job listener: it announces clarifying questions, finished
-episodes, and failures.
+episodes, finished plans and expansions (they open the graph at the new nodes), and failures.
 """
 
 from __future__ import annotations
@@ -270,6 +270,8 @@ class PushNotifier:
                     "body": split_error(job.error)[0] + " – Tippe, um fortzusetzen."}
         if event != "done":
             return None
+        if job.kind in ("plan", "expand"):
+            return self._graph_message(job)
         try:
             episode = json.loads((job_dir / "episode.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -277,6 +279,23 @@ class PushNotifier:
         minutes = (job.duration_s or 0) // 60
         return {"title": f"🎧 Neue Folge: {title}", "url": url, "tag": job.id,
                 "body": (f"{minutes} min · " if minutes else "") + (episode.get("summary") or "Jetzt anhören.")}
+
+    def _graph_message(self, job) -> dict | None:
+        """A finished plan or expansion; tapping it opens the graph at the base node (or the first new one)."""
+        try:
+            result = self.service.result(job.id) or {}
+        except (OSError, ValueError):
+            return None
+        proposed = result.get("parts" if job.kind == "plan" else "nodes", [])
+        focus = result.get("base_node_id" if job.kind == "plan" else "node_id") or \
+            next((p["node_id"] for p in proposed if p.get("node_id")), "")
+        url = f"/graph?focus={focus}" if focus else "/graph"
+        if job.kind == "plan":
+            return {"title": f"🗺️ Planung fertig: {job.display_title}", "url": url, "tag": job.id,
+                    "body": f"{len(proposed)} Folgen geplant. Tippe, um sie im Graphen zu sehen."}
+        base = self.service.graph.get(focus) if focus else None
+        return {"title": f"🧭 {len(proposed)} Vorschläge für {(base or {}).get('title') or job.display_title}",
+                "url": url, "tag": job.id, "body": result.get("rationale") or "Tippe, um sie im Graphen zu sehen."}
 
     async def job_event(self, job, event: str) -> None:
         message = self.message(job, event)

@@ -1,5 +1,8 @@
 """Episode generation pipeline: research → script → handout → tts → audio → memory.
 
+Two other job kinds reuse the machinery: a *plan* job runs research → graph_plan, an *expand* job only
+expand (see ``stages_of_kind``).
+
 Every stage writes its artifacts into the job directory and is skipped when they
 already exist, so an interrupted job resumes where it stopped and a single stage
 can be re-run with ``from_stage``.
@@ -166,13 +169,20 @@ def load_context(
     )
 
 
-def _stages():
-    from app.pipeline import audio, handout, memory, research, script, speech
+def _stages(kind: str = "episode"):
+    from app.pipeline import audio, expand, graph_plan, handout, memory, research, script, speech
 
+    if kind == "plan":
+        return [research, graph_plan]
+    if kind == "expand":
+        return [expand]
     return [research, script, handout, speech, audio, memory]
 
 
 STAGE_NAMES = ["research", "script", "handout", "tts", "audio", "memory"]
+PLAN_STAGE_NAMES = ["research", "graph_plan"]
+EXPAND_STAGE_NAMES = ["expand"]
+KIND_STAGE_NAMES = {"episode": STAGE_NAMES, "plan": PLAN_STAGE_NAMES, "expand": EXPAND_STAGE_NAMES}
 # The file whose existence marks a stage as finished.
 STAGE_ARTIFACTS = {
     "research": "research.md",
@@ -181,7 +191,16 @@ STAGE_ARTIFACTS = {
     "tts": "clips/manifest.json",
     "audio": "episode.mp3",
     "memory": "memory.json",
+    "graph_plan": "graph_plan.json",
+    "expand": "expand.json",
 }
+# The result file of the job kinds that are no episodes.
+RESULT_FILES = {"plan": "graph_plan.json", "expand": "expand.json"}
+
+
+def stages_of_kind(kind: str) -> list[str]:
+    """Stage names of a job kind (``episode``, ``plan`` or ``expand``)."""
+    return KIND_STAGE_NAMES[kind]
 
 
 def stages_for(handout: bool) -> list[str]:
@@ -195,7 +214,7 @@ async def run_pipeline(
     from_stage: str | None = None,
     kind: str = "episode",
 ) -> Path:
-    stages = _stages()
+    stages = _stages(kind)
     names = [s.NAME for s in stages]
     if from_stage is not None and from_stage not in names:
         raise ValueError(f"Unknown stage {from_stage!r}; choose from {names}")
@@ -222,4 +241,4 @@ async def run_pipeline(
             ctx.log.write("stage_error", stage=stage.NAME, error=log_text(exc))
             raise
         ctx.log.write("stage_done", stage=stage.NAME, seconds=round(time.monotonic() - started, 1))
-    return ctx.path("episode.mp3")
+    return ctx.path(RESULT_FILES.get(kind, "episode.mp3"))
