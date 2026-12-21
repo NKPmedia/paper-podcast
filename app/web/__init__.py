@@ -162,40 +162,14 @@ def create_app(
             "=" * 72, setup_code, "=" * 72,
         )
 
-    telegram_state: dict = {"runner": None, "error": ""}
-
-    async def restart_telegram() -> None:
-        """(Re)start the Telegram bot with the current settings; never breaks the web UI."""
-        from app.telegram_bot import TelegramRunner
-
-        old = telegram_state["runner"]
-        telegram_state.update(runner=None, error="")
-        if old:
-            with contextlib.suppress(Exception):
-                await old.stop()
-        if not (start_worker and settings.telegram_bot_token):
-            return
-        runner = TelegramRunner(settings, service, worker)
-        try:
-            await runner.start()
-            telegram_state["runner"] = runner
-        except Exception as exc:  # bad token, no network: keep the web UI running
-            log.exception("Telegram bot could not start")
-            telegram_state["error"] = f"{type(exc).__name__}: {exc}"
-            with contextlib.suppress(Exception):
-                await runner.stop()
-
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
-        await restart_telegram()
         task = asyncio.create_task(worker.run_forever()) if start_worker else None
         yield
         if task:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-        if telegram_state["runner"]:
-            await telegram_state["runner"].stop()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.service = service
@@ -300,9 +274,6 @@ def create_app(
             return {"password2": "Die Passwörter stimmen nicht überein."}
         return {}
 
-    def telegram_key() -> tuple:
-        return (settings.telegram_bot_token, settings.telegram_allowed_chat_ids, settings.telegram_api_base_url)
-
     def setup_page(request: Request, errors: dict, form: dict, status: int = 200) -> Response:
         return render(request, "setup.html", status, fields=settings_ui.SETUP_FIELDS, errors=errors, form=form,
                       claude_ok=claude_auth_configured(), http=request.url.scheme == "http")
@@ -338,19 +309,16 @@ def create_app(
         throttle.reset(client)
         values["web_password_hash"] = hash_password(str(form["password"]))
         settings_ui.apply(settings, values)
-        await restart_telegram()
         log.info("Ersteinrichtung abgeschlossen")
         request.session.clear()
         request.session["user"] = "owner"
-        hint = (" Schreib deinem Telegram-Bot eine Nachricht – er antwortet mit deiner Chat-ID, die du unter "
-                "Einstellungen → Telegram einträgst.") if settings.telegram_bot_token else ""
-        flash(request, "Fertig eingerichtet! Gib oben dein erstes Thema ein." + hint)
+        flash(request, "Fertig eingerichtet! Gib oben dein erstes Thema ein.")
         return redirect("/")
 
     def settings_page(request: Request, errors: dict | None = None, form: dict | None = None,
                       open_section: str = "", status: int = 200) -> Response:
         return render(request, "settings.html", status, sections=settings_ui.SECTIONS, errors=errors or {},
-                      form=form or {}, open_section=open_section, telegram=telegram_state,
+                      form=form or {}, open_section=open_section,
                       claude_ok=claude_auth_configured(), checks=checker.cached())
 
     @app.get("/settings")
@@ -387,18 +355,12 @@ def create_app(
         if section is None:
             return Response(status_code=404)
         values, errors = settings_ui.parse(section.fields, form)
-        before = telegram_key()
         if not errors:
             errors = settings_ui.apply(settings, values)
         if errors:
             keep = {k: v for k, v in form.items() if settings_ui.FIELDS.get(k) and settings_ui.FIELDS[k].kind != "secret"}
             return settings_page(request, errors, keep, section_id, 400)
-        if telegram_key() != before:
-            await restart_telegram()
-        if section_id == "telegram" and telegram_state["error"]:
-            flash(request, f"Gespeichert, aber der Telegram-Bot startet nicht: {telegram_state['error']}", "error")
-        else:
-            flash(request, f"„{section.title}“ gespeichert.")
+        flash(request, f"„{section.title}“ gespeichert.")
         return redirect(f"/settings#{section_id}")
 
     # --- auth ---------------------------------------------------------------------
@@ -497,8 +459,7 @@ def create_app(
     @app.get("/more")
     async def more(request: Request):
         require_user(request)
-        return render(request, "more.html", devices=push.subscriptions.all(),
-                      telegram_enabled=bool(settings.telegram_bot_token))
+        return render(request, "more.html", devices=push.subscriptions.all())
 
     # --- installable app: manifest, service worker, icons, offline page ------------
 
@@ -676,7 +637,6 @@ def create_app(
             job=job,
             options=request_data.get("request", {}).get("options", {}),
             lengths=LENGTH_LABELS, depths=DEPTH_LABELS, angle_labels=ANGLE_LABELS,
-            telegram_enabled=bool(settings.telegram_bot_token and settings.telegram_chat_ids),
             stages=[(s, (job_dir / STAGE_ARTIFACTS[s]).exists()) for s in job_stages],
             has_handout=(job_dir / "handout.pdf").exists(),
             episode=_read_json(job_dir / "episode.json"),
@@ -991,8 +951,6 @@ def create_app(
             request, "connections.html",
             feed_url=f"{base}/feed/{feed_token}.xml", base=base,
             public_base_url=settings.public_base_url,
-            telegram_enabled=bool(settings.telegram_bot_token),
-            telegram_chats=sorted(settings.telegram_chat_ids),
             assets={kind: (settings.assets_dir / name).exists() for kind, name in ASSET_FILES.items()},
             tts=tts_description(),
         )

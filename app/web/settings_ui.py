@@ -6,7 +6,6 @@ page shows everything, grouped into sections.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
@@ -17,7 +16,7 @@ from app.config import Settings, SettingsError, save_settings
 class Field:
     key: str
     label: str
-    kind: str = "text"  # text | secret | int | float | bool | select | url | chatids
+    kind: str = "text"  # text | secret | int | float | bool | select | url
     help: str = ""
     options: tuple[tuple[str, str], ...] = ()
     setup: bool = False
@@ -47,7 +46,7 @@ SECTIONS: tuple[Section, ...] = (
               help="Daraus berechnet sich die Ziel-Wortzahl des Skripts für kurz, mittel und lang."),
         Field("default_language", "Standardsprache neuer Episoden", "select", options=(
             ("de", "Deutsch"), ("en", "Englisch")),
-              help="Vorauswahl im Formular und in Telegram; pro Episode änderbar."),
+              help="Vorauswahl im Formular; pro Episode änderbar."),
     )),
     Section("claude", "Claude", "Zugang und Modelle für Recherche und Skript.", (
         Field("claude_code_oauth_token", "Claude-Token", "secret", setup=True, required=True, placeholder="sk-ant-oat01-…",
@@ -96,17 +95,6 @@ SECTIONS: tuple[Section, ...] = (
             ("64k", "64 kbit/s – kleinste Dateien"), ("96k", "96 kbit/s – Standard"),
             ("128k", "128 kbit/s"), ("192k", "192 kbit/s – beste Qualität"))),
     )),
-    Section("telegram", "Telegram", "Episoden per Telegram anfragen und empfangen.", (
-        Field("telegram_bot_token", "Bot-Token", "secret", setup=True, placeholder="123456789:AA…",
-              help="Optional. Bei <a href=\"https://t.me/BotFather\" target=\"_blank\" rel=\"noopener\">@BotFather</a> "
-                   "mit <code>/newbot</code> einen Bot anlegen und den Token einfügen."),
-        Field("telegram_allowed_chat_ids", "Erlaubte Chat-IDs", "chatids", placeholder="leer lassen – der Bot nennt dir deine ID",
-              help="Solange das Feld leer ist, antwortet der Bot jedem mit seiner Chat-ID. Trag deine ein, dann "
-                   "reagiert er nur noch auf dich. Mehrere durch Kommas trennen."),
-        Field("telegram_notify_all", "Auch Episoden aus der Weboberfläche ankündigen und senden", "bool"),
-        Field("telegram_api_base_url", "Eigener Bot-API-Server", "url", placeholder="http://telegram-bot-api:8081",
-              help="Nur nötig für Audiodateien über 50 MB."),
-    )),
     Section("research", "Recherche", "Grenzen für das Herunterladen der Paper.", (
         Field("download_max_mb", "Max. Dateigröße pro Paper (MB)", "int", min=1, max=200),
         Field("download_timeout_s", "Zeitlimit pro Download (s)", "int", min=5, max=600),
@@ -116,8 +104,7 @@ SECTIONS: tuple[Section, ...] = (
     )),
     Section("access", "Zugang & Netzwerk", "", (
         Field("public_base_url", "Öffentliche Adresse", "url", placeholder="https://podcast.example.org",
-              help="Unter dieser Adresse ist die Seite über deinen Reverse-Proxy erreichbar – für Links in Telegram "
-                   "und im Podcast-Feed."),
+              help="Unter dieser Adresse ist die Seite über deinen Reverse-Proxy erreichbar – für Links im Podcast-Feed."),
         Field("cookie_secure", "Anmeldung nur über HTTPS erlauben", "bool",
               help="Nur für Tests ohne HTTPS-Proxy ausschalten, z.B. im Heimnetz."),
         Field("timezone", "Zeitzone", placeholder="Europe/Berlin"),
@@ -128,7 +115,6 @@ SECTIONS: tuple[Section, ...] = (
 
 FIELDS = {f.key: f for s in SECTIONS for f in s.fields}
 SETUP_FIELDS = tuple(f for s in SECTIONS for f in s.fields if f.setup)
-CHAT_IDS = re.compile(r"^\s*(-?\d+\s*(,\s*-?\d+\s*)*)?$")
 
 
 def parse(fields, form) -> tuple[dict, dict[str, str]]:
@@ -173,16 +159,8 @@ def parse(fields, form) -> tuple[dict, dict[str, str]]:
                 errors[f.key] = "Muss mit https:// (oder http://) beginnen."
                 continue
             values[f.key] = text or (None if f.key == "edge_proxy" else "")
-        elif f.kind == "chatids":
-            if not CHAT_IDS.match(text):
-                errors[f.key] = "Nur Zahlen, getrennt durch Kommas."
-                continue
-            values[f.key] = text.replace(" ", "")
         else:
             values[f.key] = text[:200]
-    token = values.get("telegram_bot_token")
-    if token and not re.match(r"^\d+:[\w-]{20,}$", token):
-        errors["telegram_bot_token"] = "Sieht nicht wie ein Bot-Token von @BotFather aus (Zahl:Zeichenkette)."
     if "timezone" in values:
         try:
             from zoneinfo import ZoneInfo

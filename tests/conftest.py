@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import inspect
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from app.claude import ClaudeCall, ClaudeResult
+from app.claude import ClaudeCall, ClaudeResult, run_tool
 from app.config import Settings
 from app.models import Script
 from app.tts import Clip
@@ -118,11 +119,25 @@ def default_responses(script: dict | None = None) -> dict:
     }
 
 
+async def call_tool(call: ClaudeCall, name: str, /, **args) -> str:
+    """Invoke a custom tool of a recorded ``ClaudeCall`` like Claude would; returns the text.
+
+    A ``ToolError`` from the handler propagates (use ``pytest.raises(ToolError)``)."""
+    spec = next((t for t in call.custom_tools if t.name == name), None)
+    if spec is None:
+        raise AssertionError(f"call has no custom tool {name!r}: {[t.name for t in call.custom_tools]}")
+    called = call.__dict__.setdefault("tools_called", [])
+    if name not in called:
+        called.append(name)
+    return await run_tool(spec, args)
+
+
 class FakeClaude:
     """Answers by requested output schema (scouts run in parallel, so order varies).
 
     ``responses`` maps a schema title to a list of outputs consumed in order; an
-    output may be a callable taking the ``ClaudeCall``.
+    output may be a callable taking the ``ClaudeCall`` (sync or async). An async one can simulate Claude
+    using ``call.custom_tools`` via ``call_tool``; the tools it called end up in ``tools_used``.
     """
 
     def __init__(self, responses: dict[str, list]):
@@ -137,6 +152,8 @@ class FakeClaude:
         output = self.responses[call.output_schema["schema"]["title"]].pop(0)
         if callable(output):
             output = output(call)
+            if inspect.isawaitable(output):
+                output = await output
         return ClaudeResult(
             structured=output,
             text="",
@@ -144,6 +161,7 @@ class FakeClaude:
             cost_usd=0.01,
             num_turns=3,
             skills_used=list(call.skills[:1]),
+            tools_used=list(getattr(call, "tools_called", [])),
             tokens={"input": 1000, "output": 200, "cache_read": 5000, "cache_write": 300},
         )
 
@@ -174,7 +192,10 @@ class FakeTTS:
 
 @pytest.fixture
 def settings(tmp_path) -> Settings:
-    return Settings(data_dir=tmp_path / "data", words_per_minute=10)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / ".graph-v1").write_text("")  # the legacy wipe must never run in tests
+    return Settings(data_dir=data_dir, words_per_minute=10)
 
 
 ARXIV_HTML = """<html><head><title>x</title><script>var a=1;</script></head><body>

@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import sqlite3
@@ -24,7 +25,7 @@ def setup_data(app, **overrides):
     data = {
         "code": app.state.setup_code, "password": "ein-gutes-passwort", "password2": "ein-gutes-passwort",
         "claude_code_oauth_token": "sk-ant-oat01-test", "podcast_name": "Forschungsfunk",
-        "host_name": "Mia", "expert_name": "Prof. Tom", "telegram_bot_token": "",
+        "host_name": "Mia", "expert_name": "Prof. Tom",
     }
     data.update(overrides)
     return data
@@ -54,7 +55,7 @@ def test_settings_live_in_sqlite(tmp_path):
 def test_setup_dialog_asks_only_the_essentials(fresh):
     _, app = fresh
     assert [f.key for f in SETUP_FIELDS] == [
-        "podcast_name", "host_name", "expert_name", "claude_code_oauth_token", "telegram_bot_token"]
+        "podcast_name", "host_name", "expert_name", "claude_code_oauth_token"]
     with TestClient(app) as client:
         for path in ("/", "/login", "/settings", "/episodes/x"):
             response = client.get(path, follow_redirects=False)
@@ -69,10 +70,10 @@ def test_setup_validation(fresh):
     settings, app = fresh
     with TestClient(app) as client:
         bad = client.post("/setup", data=setup_data(app, code="FALSCH", password="kurz", password2="kurz",
-                                                    claude_code_oauth_token="", telegram_bot_token="nope",
+                                                    claude_code_oauth_token="",
                                                     host_name=""))
         assert bad.status_code == 400
-        for message in ("Falscher Code", "Mindestens 10 Zeichen", "Ohne Claude-Token", "@BotFather", "Bitte ausfüllen"):
+        for message in ("Falscher Code", "Mindestens 10 Zeichen", "Ohne Claude-Token", "Bitte ausfüllen"):
             assert message in bad.text, message
         assert "Forschungsfunk" in bad.text and "nope" not in bad.text  # input kept, secrets not echoed
         assert not settings.web_password_hash
@@ -127,16 +128,15 @@ def test_settings_page_sections(fresh):
         assert (settings.pause_line_ms, settings.target_lufs, settings.mp3_bitrate) == (500, -14.5, "128k")
 
         # booleans and other sections
-        client.post("/settings/telegram", data={"csrf": token, "telegram_allowed_chat_ids": "1, 2",
-                                                "telegram_notify_all__present": "1", "telegram_api_base_url": ""})
-        assert settings.telegram_allowed_chat_ids == "1,2" and settings.telegram_notify_all is False
+        client.post("/settings/access", data={"csrf": token, "cookie_secure__present": "1", "timezone": "Europe/Berlin"})
+        assert settings.cookie_secure is False  # an unchecked box is stored as false
         bad = client.post("/settings/access", data={"csrf": token, "timezone": "Mars/Olympus", "public_base_url": "x"})
         assert "Unbekannte Zeitzone" in bad.text and "https://" in bad.text
         assert client.post("/settings/nope", data={"csrf": token}).status_code == 404
 
         # all of it persisted in SQLite
         stored = load_settings(settings.data_dir)
-        assert (stored.tts_provider, stored.mp3_bitrate, stored.telegram_notify_all) == ("auto", "128k", False)
+        assert (stored.tts_provider, stored.mp3_bitrate, stored.cookie_secure) == ("auto", "128k", False)
 
         # password change
         wrong = client.post("/settings/password", data={"csrf": token, "current_password": "falsch",
@@ -184,3 +184,15 @@ def test_migrates_previous_layout(tmp_path):
     assert JobStore(s.db_path).get("20260101-000000-alt").topic == "Altes Thema"
     assert not (tmp_path / "settings.json").exists() and (tmp_path / "settings.json.migrated").exists()
     assert load_settings(tmp_path).feed_token == "altes-token"  # stable on the next start
+
+
+def test_stored_settings_of_removed_features_are_ignored(tmp_path):
+    """A database written by an older version (with telegram_* keys) still loads."""
+    s = load_settings(tmp_path)
+    with sqlite3.connect(s.db_path) as conn:
+        conn.executemany("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", [
+            ("telegram_bot_token", json.dumps("123:abc")), ("telegram_allowed_chat_ids", json.dumps("42")),
+            ("podcast_name", json.dumps("Alt")),
+        ])
+    again = load_settings(tmp_path)
+    assert again.podcast_name == "Alt" and not hasattr(again, "telegram_bot_token")

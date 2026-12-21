@@ -5,8 +5,8 @@ two-person podcast (chosen per episode): Claude Code researches the topic on the
 between a curious host and an expert, and a free online TTS speaks it.
 
 See [PLAN.md](PLAN.md) for the full design. The core pipeline, the handout, the
-password-protected web UI (installable on the phone as an app, with push notifications),
-the optional Telegram bot and the podcast feed are implemented.
+password-protected web UI (installable on the phone as an app, with push notifications)
+and the podcast feed are implemented.
 
 ## Prebuilt image (GitHub Actions)
 
@@ -80,7 +80,6 @@ Open the web UI. On the first visit a short **setup dialog** asks for:
 | Password | For the web UI |
 | Claude token | Run `claude setup-token` once on your own machine |
 | Podcast name, host and expert names | |
-| Telegram bot token (optional) | |
 | Allow plain-HTTP login | Only offered over HTTP; for testing without a proxy |
 
 **Where settings are stored:**
@@ -90,13 +89,12 @@ Open the web UI. On the first visit a short **setup dialog** asks for:
   prompts, skills and uploads.
 - The setup dialog asks only for the essentials.
 - Everything else is on the **Einstellungen** page, in sections: Podcast, Claude
-  (token and models), Stimmen, Audio, Telegram, Recherche limits, Zugang & Netzwerk,
+  (token and models), Stimmen, Audio, Recherche limits, Zugang & Netzwerk,
   and Passwort.
-- Changes apply immediately, and a Telegram change restarts the bot.
+- Changes apply immediately.
 - **Connection checks:** when the settings page opens, it checks in the background
   whether the Claude token works (one tiny request with the scout model), whether
-  the Gemini key and model are valid, whether the Telegram bot token works (and a
-  chat ID is set), and whether Edge TTS is reachable.
+  the Gemini key and model are valid, and whether Edge TTS is reachable.
   - Each section shows the result with a clear message.
   - Results are cached and re-checked when the relevant settings change, or via
     "Erneut prüfen".
@@ -137,8 +135,6 @@ finished audio as `episode.mp3`.
 - Push endpoints must be `https`; payloads are end-to-end encrypted (RFC 8291) and
   only contain the title, a short summary and a link. Dead subscriptions (404/410)
   are removed automatically.
-- Telegram: only chats listed in `TELEGRAM_ALLOWED_CHAT_IDS` are served. The bot
-  token is removed from Claude's environment like every other secret.
 
 ## Phone app (PWA)
 
@@ -176,61 +172,6 @@ topic. Logging out deletes the cached pages and offline episodes on that device.
 
 **Icons:** generated from the podcast cover if one is uploaded, otherwise a
 default microphone icon.
-
-## Telegram bot
-
-The bot is optional; it can do everything the web app can do to generate
-episodes, but the web app is the main channel.
-
-**Setup:**
-1. Create a bot with [@BotFather](https://t.me/BotFather) and put its token into
-   the setup dialog or under **Einstellungen**.
-2. Leave the chat IDs empty. The bot starts immediately, without a restart.
-3. Write anything to your bot. It replies with your chat ID.
-4. Enter that ID under **Einstellungen → Telegram → Erlaubte Chat-IDs**. From then on
-   the bot ignores every other chat.
-
-The bot uses long polling, so it needs no inbound port or webhook.
-
-The bot can do everything the web UI can do to make episodes and series.
-
-| Command | What it does |
-|---|---|
-| any text, or `/neu <Thema>` | Starts a new episode. Buttons for length, research depth, handout, clarifying questions, sources, language and voice, then **▶ Starten**. **⚙️ Mehr Optionen** adds prior knowledge (Vorwissen), extra wishes, changing the topic, the series the episode joins (or a new one), the episode it builds on, prompt additions for this episode, and extra skills. If Claude has questions, the bot asks them one at a time. |
-| `/aktuell` | Live status of running or waiting jobs, including series plannings. While something is running, you get a **▶ Senden** button for the newest episode instead of the whole episode again. |
-| `/liste` | The last 10 episodes; tap a number to receive one. Episodes that did not finish come with a **🔁** resume button and **🗑** to delete them. (`/folge <Nr>` still works.) |
-| `/reihen` | All series. Open one to see its parts and the planned parts, then create one planned part or all of them, remove planned parts, add your own episode as the next part, change the plan in your own words, let Claude plan the continuation, edit the title and common thread, or dissolve the series. |
-| `/planen <Ziel>` | Let Claude plan a new series: number of new parts (or Claude decides), title, and the options for its episodes (length, research depth, language, prior knowledge, handout, sources, voice). The bot follows the planning and sends the plan when it is done. |
-| `/status` | The queue. |
-| `/abbrechen` | Cancel the running job, after a confirmation. |
-
-When the bot asks for text (wishes, a prompt addition, a title, a plan change …),
-just send it as a message; **↩ Zurück** or **✖ Abbrechen** withdraws the question.
-Send `-` to clear a value.
-
-**While an episode runs:**
-- The bot edits one status message as the stages advance, e.g.
-  ✓ Recherche · ▶ **Skript** · Sprache · Audio. For a part of a series it also shows
-  which part it is.
-- The message has an **✖ Abbrechen** button, which asks for confirmation first.
-- When the episode is done, the MP3 arrives as an audio message with title and
-  summary, followed by chapters and sources. That message has four buttons:
-  - **💡 Folgeideen:** Claude's follow-up suggestions. Tapping one opens a new episode
-    with the same options that builds on this one and continues its series; you can
-    change everything before the start. Or give your own topic.
-  - **📚 Reihe:** add the episode to a series, start a new series with it, move it
-    earlier or later, or take it out.
-  - **🔄 Neu erzeugen:** re-run from a chosen step (e.g. "ab Skript" writes the
-    dialogue again without new research).
-  - **🗑 Löschen**, after a confirmation.
-- If a job fails, the message names the step that failed and shows a **🔁 Fortsetzen** button, which resumes at that step, and **🔄 Ab Schritt …**.
-
-**Episodes started from the web UI** are announced and delivered the same way
-unless `TELEGRAM_NOTIFY_ALL=false`.
-
-**Size limit:** Telegram bots can upload at most 50 MB, which is well above a
-25-minute episode. For larger files, point `TELEGRAM_API_BASE_URL` at a
-self-hosted Bot API server.
 
 ## Podcast feed
 
@@ -284,13 +225,11 @@ audience), it asks **up to 10 questions**, each with 2–5 premade answers and, 
 makes sense, a free-text answer. The episode then pauses with status **Rückfragen**:
 - **Web UI:** the episode page shows the questions as a form. "Ohne Antworten weiter"
   lets Claude decide on its own.
-- **Telegram:** the bot asks the questions one at a time with answer buttons; type a
-  message to answer in your own words. "Überspringen" leaves a question to Claude.
 - **CLI (`new`, `resume`):** the questions are asked in the terminal.
 
 The answers go into every later Claude call (scouts, selection, reading, script) and
 are shown on the episode page. A clear topic gets no questions. Switch this off per
-episode with "Rückfragen erlauben" (web), the ❓ button (Telegram) or
+episode with "Rückfragen erlauben" (web) or
 `--no-questions` (CLI). Everything is stored in `clarify.json`.
 
 Research depth sets the effort (`PROFILES` in `app/pipeline/research.py`):

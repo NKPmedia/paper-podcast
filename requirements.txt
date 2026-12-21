@@ -13,6 +13,5 @@ pillow==12.3.0
 pydantic==2.13.5
 pypdf==6.19.0
 python-multipart==0.0.32
-python-telegram-bot==22.8
 tzdata==2025.2
 uvicorn==0.54.0

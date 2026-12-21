@@ -23,7 +23,7 @@ from app.config import Settings
 from app.errors import PodcastError
 
 CACHE_SECONDS = 6 * 3600
-TIMEOUTS = {"claude": 60, "gemini": 20, "telegram": 20, "edge": 30}
+TIMEOUTS = {"claude": 60, "gemini": 20, "edge": 30}
 TIMEOUT_HINTS = {
     "claude": "Häufigste Ursachen: ein ungültiger oder abgelaufener Token, oder der Server erreicht "
               "api.anthropic.com nicht.",
@@ -70,7 +70,6 @@ class KeyChecker:
         parts = {
             "claude": (s.claude_code_oauth_token, s.research_scout_model, claude_auth_configured()),
             "gemini": (s.gemini_api_key, s.gemini_tts_model, s.tts_provider),
-            "telegram": (s.telegram_bot_token, s.telegram_api_base_url, s.telegram_allowed_chat_ids),
             "edge": (s.edge_voice_host, s.edge_proxy, s.tts_provider, bool(s.gemini_api_key)),
         }[name]
         return hashlib.sha256(repr(parts).encode()).hexdigest()
@@ -152,25 +151,6 @@ class KeyChecker:
         if response.status_code == 429:
             return CheckResult("warn", "Key gültig, aber das Kontingent ist gerade erschöpft – bis dahin spricht Edge.")
         return CheckResult("error", f"Unerwartete Antwort von Google (HTTP {response.status_code}).")
-
-    async def check_telegram(self) -> CheckResult:
-        s = self.settings
-        if not s.telegram_bot_token:
-            return CheckResult("off", "Kein Bot-Token eingetragen – Telegram ist aus.")
-        base = (s.telegram_api_base_url or "https://api.telegram.org").rstrip("/")
-        try:
-            response = await self._get(f"{base}/bot{s.telegram_bot_token}/getMe")
-        except httpx.HTTPError as exc:
-            return CheckResult("error", f"Telegram ist nicht erreichbar: {type(exc).__name__}.")
-        if response.status_code == 401 or response.status_code == 404:
-            return CheckResult("error", "Der Bot-Token ist ungültig. Bei @BotFather mit /token neu holen.")
-        if response.status_code != 200 or not response.json().get("ok"):
-            return CheckResult("error", f"Unerwartete Antwort von Telegram (HTTP {response.status_code}).")
-        username = response.json()["result"].get("username", "?")
-        if not s.telegram_chat_ids:
-            return CheckResult("warn", f"Bot @{username} funktioniert. Noch keine Chat-ID eingetragen: Schreib dem "
-                                       "Bot, er antwortet mit deiner ID.")
-        return CheckResult("ok", f"Bot @{username} funktioniert.")
 
     async def check_edge(self) -> CheckResult:
         try:

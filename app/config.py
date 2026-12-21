@@ -23,7 +23,7 @@ DB_NAME = "app.sqlite3"
 
 # Environment variables that must never reach the Claude subprocess, should anyone
 # set them anyway. Claude itself only needs its token.
-SECRET_ENV_VARS = ("TELEGRAM_BOT_TOKEN", "WEB_PASSWORD_HASH", "SESSION_SECRET", "FEED_TOKEN", "GEMINI_API_KEY",
+SECRET_ENV_VARS = ("WEB_PASSWORD_HASH", "SESSION_SECRET", "FEED_TOKEN", "GEMINI_API_KEY",
                    "VAPID_PRIVATE_KEY")
 
 
@@ -42,12 +42,6 @@ class Settings(BaseModel):
     port: int = 8000
     timezone: str = "Europe/Berlin"
     public_base_url: str = ""  # e.g. https://podcast.example.org, used for links in messages
-
-    # Telegram bot (optional)
-    telegram_bot_token: str = ""
-    telegram_allowed_chat_ids: str = ""  # comma-separated; empty = setup mode (bot replies with your ID)
-    telegram_notify_all: bool = True  # also announce and send episodes started from the web UI
-    telegram_api_base_url: str = ""  # optional self-hosted Bot API server (lifts the 50 MB limit)
 
     # Podcast feed
     feed_token: str = ""  # generated on first start
@@ -95,10 +89,6 @@ class Settings(BaseModel):
     pause_chapter_ms: int = 1200
     target_lufs: float = -16.0
     mp3_bitrate: str = "96k"
-
-    @property
-    def telegram_chat_ids(self) -> set[int]:
-        return {int(x) for x in self.telegram_allowed_chat_ids.replace(" ", "").split(",") if x}
 
     @property
     def episodes_dir(self) -> Path:

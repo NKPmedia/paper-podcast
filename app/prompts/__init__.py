@@ -19,7 +19,7 @@ from app.config import APP_DIR
 DEFAULTS_DIR = APP_DIR / "prompts" / "defaults"
 STAGES_DIR = APP_DIR / "prompts" / "stages"
 
-# Short German names of the blocks for the web UI and the Telegram bot, in display order.
+# Short German names of the blocks for the web UI, in display order.
 BLOCK_TITLES = {
     "personas": "Sprecher", "style": "Stil", "structure": "Aufbau", "research": "Recherche",
     "script_rules": "Sprechregeln", "handout": "Handout", "system": "Grundregeln",

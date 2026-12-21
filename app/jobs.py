@@ -1,6 +1,6 @@
 """Job service (create, cancel, retry, delete) and the single background worker.
 
-Every interface (web, Telegram, API, scheduler) creates jobs through ``JobService``;
+Every interface (web, API, scheduler) creates jobs through ``JobService``;
 the ``Worker`` runs one job at a time. Jobs interrupted by a restart are queued
 again and resume from the artifacts already on disk.
 """

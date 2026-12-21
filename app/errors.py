@@ -1,7 +1,7 @@
 """User-facing errors: a clear German message plus optional technical details.
 
 Jobs store the error as one text: the message, then ``\\n\\nDetails:\\n`` and the
-details. The web UI and Telegram show the message prominently and the details on
+details. The web UI shows the message prominently and the details on
 request.
 """
 

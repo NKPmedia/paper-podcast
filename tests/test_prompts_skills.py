@@ -65,7 +65,7 @@ def test_skills_discovery_override_and_install(settings, tmp_path):
 
 
 def test_stage_skill_config_file(settings):
-    settings.data_dir.mkdir(parents=True)
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
     (settings.data_dir / "skills.json").write_text('{"stages": {"script": ["fact-check"]}}')
     store = SkillStore(settings.skills_dir, settings.data_dir / "skills.json")
     assert store.stage_skills("script") == ["fact-check"]

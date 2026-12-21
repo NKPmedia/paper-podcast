@@ -87,7 +87,7 @@ PROFILES = {
 
 
 def depth_hint(depth: ResearchDepth) -> str:
-    """Short German description for the web UI and Telegram."""
+    """Short German description for the web UI."""
     p = PROFILES[depth]
     return f"{p.min_scouts}–{p.max_scouts} Scouts, bis {p.max_papers} Paper, Lesebudget ~{p.read_budget // 1000}k Tokens"
 
