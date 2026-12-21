@@ -120,6 +120,27 @@ def test_manifest_service_worker_and_icons_are_public(web_settings):
         assert 'class="tabbar"' in page and 'href="/new"' in page
 
 
+def test_static_files_are_versioned_so_phones_never_keep_an_old_copy(web_settings):
+    # Without a Cache-Control header, phones kept the previous style.css for days after an update (and the
+    # service worker copied it into its new cache), so the graph canvas had no height and stayed invisible.
+    with app_client(web_settings, PushServer()) as client:
+        login(client)
+        version = pwa.static_version(pwa.Path(pwa.__file__).parent / "static")
+        page = client.get("/").text
+        assert f'href="/static/style.css?v={version}"' in page and f'src="/static/app.js?v={version}"' in page
+        assert "/static/style.css\"" not in page
+
+        versioned = client.get(f"/static/style.css?v={version}")
+        assert versioned.status_code == 200 and "immutable" in versioned.headers["cache-control"]
+        plain = client.get("/static/style.css")
+        assert plain.headers["cache-control"] == "no-cache"
+        again = client.get("/static/style.css", headers={"If-None-Match": plain.headers["etag"]})
+        assert again.status_code == 304
+
+        sw = client.get("/sw.js").text
+        assert f"const VERSION = \"{version}\"" in sw and 'cache: "reload"' in sw
+
+
 def test_start_page_lists_and_new_page_has_the_form(web_settings):
     with app_client(web_settings, PushServer()) as client:
         login(client)

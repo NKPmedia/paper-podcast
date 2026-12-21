@@ -15,7 +15,6 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
-from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import ValidationError
 from jinja2 import Environment, StrictUndefined, TemplateSyntaxError, UndefinedError
@@ -202,7 +201,7 @@ def create_app(
             return RedirectResponse("/setup", status_code=303)
         return await call_next(request)
 
-    app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
+    app.mount("/static", pwa.AssetFiles(directory=WEB_DIR / "static"), name="static")
     register_feed(app, settings, service, feed_token)
     templates = Jinja2Templates(directory=WEB_DIR / "templates")
 
@@ -221,7 +220,8 @@ def create_app(
 
     templates.env.filters.update(time=fmt_time, duration=fmt_duration, markdown=_markdown.render, safe_url=_safe_url,
                                  money=fmt_money, split_error=split_error, tokens=fmt_tokens)
-    templates.env.globals.update(status_labels=STATUS_LABELS, stage_labels=STAGE_LABELS, settings=settings)
+    templates.env.globals.update(asset=lambda path: pwa.asset_url(WEB_DIR / "static", path),
+                                 status_labels=STATUS_LABELS, stage_labels=STAGE_LABELS, settings=settings)
 
     # --- helpers ------------------------------------------------------------------
 

@@ -13,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageDraw
+from starlette.staticfiles import StaticFiles
 
 ICONS = {  # name -> (size, kind)
     "icon-192": (192, "any"),
@@ -120,6 +121,25 @@ def static_version(static_dir: Path) -> str:
     """Changes whenever a static file changes, so the service worker refreshes its cache."""
     stamp = tuple((p.name, p.stat().st_mtime_ns) for p in sorted(static_dir.rglob("*")) if p.is_file())
     return _static_version(str(static_dir), stamp)
+
+
+def asset_url(static_dir: Path, path: str) -> str:
+    """URL of a static file with the current version, so a browser never keeps an old copy after an update."""
+    return f"/static/{path}?v={static_version(static_dir)}"
+
+
+class AssetFiles(StaticFiles):
+    """Static files with explicit caching: a versioned URL (?v=…) never changes, anything else is revalidated.
+
+    Without a Cache-Control header browsers guess a lifetime from Last-Modified and may keep an old
+    style.css for days after an update (and the service worker would copy it into its new cache).
+    """
+
+    def file_response(self, full_path, stat_result, scope, status_code: int = 200):
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        versioned = b"v=" in scope.get("query_string", b"")
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if versioned else "no-cache"
+        return response
 
 
 def service_worker(static_dir: Path) -> str:

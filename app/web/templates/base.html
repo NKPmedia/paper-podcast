@@ -18,9 +18,9 @@
   <meta name="csrf-token" content="{{ csrf }}">
   <meta name="push-key" content="{{ push_key }}">
   {% endif %}
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="{{ asset("style.css") }}">
   <script>document.documentElement.classList.add("js")</script>
-  <script src="/static/app.js" defer></script>
+  <script src="{{ asset("app.js") }}" defer></script>
   {% block head %}{% endblock %}
 </head>
 {% set path = request.url.path %}
