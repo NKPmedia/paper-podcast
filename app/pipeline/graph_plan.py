@@ -102,7 +102,7 @@ def problems(result: GraphPlanResult, count: int, revising: bool, has_base: bool
 def _clean(result: GraphPlanResult) -> dict:
     data = result.model_dump()
     for part in data["parts"]:
-        part["builds_on"] = sorted(set(part["builds_on"]))
+        part["builds_on"] = list(dict.fromkeys(part["builds_on"]))  # keep the order: the first parent gets `kind`
         part["links"] = list(dict.fromkeys(part["links"]))
         part["covers"] = proposals.clean_list(part["covers"], proposals.MAX_COVERS)
         part["sources"] = proposals.clean_list(part["sources"], proposals.MAX_SOURCES)

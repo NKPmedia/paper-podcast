@@ -260,3 +260,15 @@ def test_plan_page_revision_form_and_push(web_settings):
         failed = client.get(f"/episodes/{job.id}").text
         assert "Beim Schritt <b>Planung</b>" in failed and "Fortsetzen" in failed
         assert notifier.message(service.store.get(job.id), "failed")["title"].startswith("❌ Fehler:")
+
+
+def test_clean_keeps_the_declared_first_parent():
+    # The first parent gets the part's kind and why: removing duplicates must not reorder the parents.
+    from app.models import GraphPlanResult
+    from app.pipeline.graph_plan import _clean
+
+    result = GraphPlanResult.model_validate(plan_of(
+        part("Eins", builds_on=[0]), part("Zwei", builds_on=[1]),
+        part("Drei", builds_on=[2, 1, 2], links=["nb", "na", "nb"], kind="deepens")))
+    cleaned = _clean(result)["parts"][2]
+    assert cleaned["builds_on"] == [2, 1] and cleaned["links"] == ["nb", "na"]
