@@ -26,6 +26,36 @@
     if (message && !window.confirm(message)) event.preventDefault();
   });
 
+  // A form that starts something or uploads: the button is disabled and says what happens until the page
+  // answers (a second tap would start it twice). The button is disabled after the submit event, so its own
+  // name/value still goes along. Forms sent with fetch (data-ajax, see nodes.js) do this themselves.
+  const BUSY = "busyLabel";  // data-busy-label holds the original text
+  function setBusy(form, submitter) {
+    const upload = form.enctype === "multipart/form-data";
+    const label = upload ? "Wird hochgeladen …" : "Wird gesendet …";
+    const buttons = $$("button:not([type=button]), input[type=submit]", form);
+    const main = submitter || buttons[0];
+    setTimeout(() => {
+      buttons.forEach((b) => { b.disabled = true; });
+      if (main && main.tagName === "BUTTON" && !main.dataset[BUSY]) {
+        main.dataset[BUSY] = main.textContent;
+        main.textContent = label;
+      }
+    }, 0);
+  }
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (event.defaultPrevented || form.hasAttribute("data-logout") || form.hasAttribute("data-ajax") ||
+        form.hasAttribute("data-no-busy") || (form.method || "").toLowerCase() !== "post") return;
+    setBusy(form, event.submitter);
+  });
+  // Coming back with the back button must not show a frozen button.
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    $$("button[data-busy-label]").forEach((b) => { b.textContent = b.dataset[BUSY]; b.removeAttribute("data-busy-label"); });
+    $$("form button:disabled").forEach((b) => { b.disabled = false; });
+  });
+
   // Logging out also forgets the pages and episodes kept on this device.
   document.addEventListener("submit", async (event) => {
     const form = event.target;
@@ -79,31 +109,63 @@
 
   // --- live status ---------------------------------------------------------------------------
 
-  const elapsed = $("[data-elapsed]");
-  if (elapsed) {
-    const start = new Date(elapsed.dataset.elapsed).getTime();
-    const tick = () => {
-      const seconds = Math.max(0, Math.floor((Date.now() - start) / 1000));
-      elapsed.textContent = `läuft seit ${fmt(seconds)} min`;
+  // Elapsed time of the step and of the whole job, ticking client-side from the server's timestamps:
+  // <span data-since="2026-…" data-prefix="Gesamt: ">.
+  const clock = (seconds) => {
+    seconds = Math.max(0, Math.floor(seconds));
+    const h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60), s = seconds % 60;
+    return (h ? `${h}:${String(m).padStart(2, "0")}` : String(m)) + ":" + String(s).padStart(2, "0");
+  };
+  const tickClocks = () => {
+    for (const el of $$("[data-since]")) {
+      const start = new Date(el.dataset.since).getTime();
+      el.textContent = Number.isFinite(start) ? (el.dataset.prefix || "") + clock((Date.now() - start) / 1000) : "";
+    }
+  };
+  if ($("[data-since]")) { tickClocks(); setInterval(tickClocks, 1000); }
+
+  // Put a job summary (status.json / jobs.json) into the [data-field] parts of a block or list row.
+  function applyProgress(root, job) {
+    const field = (name) => $(`[data-field="${name}"]`, root);
+    const setText = (name, text, hideEmpty) => {
+      const el = field(name);
+      if (!el) return;
+      if (el.textContent !== text) el.textContent = text;
+      if (hideEmpty) el.hidden = !text;
     };
-    tick();
-    setInterval(tick, 1000);
+    setText("step", job.step_text || "");
+    setText("message", job.message || "", true);
+    setText("activity", job.activity || "", true);
+    const times = field("times");
+    if (times) {
+      times.hidden = job.status !== "running";
+      const [step, total] = $$("[data-since]", times);
+      if (step) step.dataset.since = job.stage_started_at || "";
+      if (total) total.dataset.since = job.started_at || "";
+      tickClocks();
+    }
+    if (job.status === "running" && job.stage_index) {
+      $$("[data-stage]", root).forEach((li, i) => {
+        if (li.classList.contains("failed")) return;
+        li.classList.toggle("current", i + 1 === job.stage_index);
+        li.classList.toggle("done", i + 1 < job.stage_index);
+      });
+    }
   }
 
-  // Episode page: poll while the job is active, reload when it finishes or moves on.
+  // Episode / job page: poll while the job is active, reload when it finishes or moves on to another step.
   const episode = $("[data-episode-status]");
   let livePage = false;
   if (episode && ["queued", "running"].includes(episode.dataset.status)) {
     livePage = true;
-    let lastStage = null;
+    let lastStage = episode.dataset.stage || "";
     const tick = async () => {
       try {
         const job = await fetchJson(episode.dataset.episodeStatus);
         if (!job.active) return window.location.reload();
-        if (lastStage !== null && job.stage !== lastStage) return window.location.reload();
+        if (job.stage !== lastStage && lastStage !== "") return window.location.reload();
         lastStage = job.stage;
-        const message = episode.querySelector('[data-field="message"]');
-        if (message && job.message) message.textContent = job.message;
+        applyProgress(episode, job);
         const badge = episode.querySelector('[data-field="status"]');
         if (badge) { badge.textContent = job.status_label; badge.className = "badge " + job.status; }
       } catch (e) { /* keep polling */ }
@@ -112,7 +174,7 @@
     setTimeout(tick, 3000);
   }
 
-  // Episode list: update badges while anything is active; reload when a job changes its status.
+  // Episode list: update badges and progress while anything is active; reload when a job changes its status.
   const lists = $$("[data-poll]");
   if (lists.length && lists.some((list) => list.querySelector(".badge.queued, .badge.running, .badge.waiting"))) {
     livePage = true;
@@ -125,17 +187,16 @@
             const badge = row.querySelector('[data-field="status"]');
             if (badge && !badge.classList.contains(job.status)) return window.location.reload();
             if (badge) badge.textContent = job.status_label + (job.status === "running" && job.stage_label ? " · " + job.stage_label : "");
-            const message = row.querySelector('[data-field="message"]');
-            if (message && job.message) message.textContent = job.message;
+            applyProgress(row, job);
             row.querySelector(".job-title").textContent = job.title;
           }
           active = active || job.active;
         }
         if (!active) return;
       } catch (e) { /* keep polling */ }
-      setTimeout(tick, 5000);
+      setTimeout(tick, 4000);
     };
-    setTimeout(tick, 5000);
+    setTimeout(tick, 4000);
   }
 
   // Back in the app after a while: show the current state instead of the old one.
@@ -167,7 +228,16 @@
     };
     load(false);
     const button = checks.querySelector("[data-recheck]");
-    if (button) button.addEventListener("click", () => load(true));
+    if (button) {
+      button.addEventListener("click", async () => {
+        const text = button.textContent;
+        button.disabled = true;
+        button.textContent = "Wird geprüft …";
+        await load(true);
+        button.textContent = text;
+        button.disabled = false;
+      });
+    }
   }
 
   // --- offline ----------------------------------------------------------------------------------

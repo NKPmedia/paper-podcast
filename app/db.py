@@ -53,6 +53,8 @@ class Job:
     started_at: str | None
     finished_at: str | None
     kind: str = "episode"  # episode | plan | expand
+    activity: str | None = None  # what Claude does right now (cleared when the stage or message changes)
+    stage_started_at: str | None = None
 
     @property
     def active(self) -> bool:
@@ -72,6 +74,9 @@ class JobStore:
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)")}
             if "kind" not in columns:  # added with planning jobs
                 conn.execute("ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'episode'")
+            for column in ("activity", "stage_started_at"):  # added with the live progress display
+                if column not in columns:
+                    conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -115,11 +120,9 @@ class JobStore:
         with self._connect() as conn:
             conn.execute(f"UPDATE jobs SET {columns} WHERE id = ?", (*values.values(), job_id))
 
-    def claim_next(self, kinds: Iterable[str] | None = None, exclude: Iterable[str] = ()) -> Job | None:
-        """Atomically move the oldest queued job to running.
-
-        ``kinds`` restricts the choice to these job kinds, ``exclude`` skips these (the worker's lanes)."""
-        where, params = ["status = 'queued'"], []
+    @staticmethod
+    def _lane_filter(kinds: Iterable[str] | None, exclude: Iterable[str]) -> tuple[list[str], list]:
+        where, params = [], []
         if kinds is not None:
             kinds = list(kinds)
             where.append(f"kind IN ({', '.join('?' * len(kinds))})")
@@ -128,6 +131,14 @@ class JobStore:
         if exclude:
             where.append(f"kind NOT IN ({', '.join('?' * len(exclude))})")
             params += exclude
+        return where, params
+
+    def claim_next(self, kinds: Iterable[str] | None = None, exclude: Iterable[str] = ()) -> Job | None:
+        """Atomically move the oldest queued job to running.
+
+        ``kinds`` restricts the choice to these job kinds, ``exclude`` skips these (the worker's lanes)."""
+        where, params = self._lane_filter(kinds, exclude)
+        where.insert(0, "status = 'queued'")
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
@@ -137,16 +148,26 @@ class JobStore:
                 conn.execute("COMMIT")
                 return None
             conn.execute(
-                "UPDATE jobs SET status = 'running', started_at = ?, error = '', message = '' WHERE id = ?",
-                (now(), row["id"]),
+                "UPDATE jobs SET status = 'running', started_at = ?, error = '', message = '', activity = NULL,"
+                " stage_started_at = ? WHERE id = ?",
+                (stamp := now(), stamp, row["id"]),
             )
             conn.execute("COMMIT")
         return self.get(row["id"])
 
+    def lane(self, status: str, kinds: Iterable[str] | None = None, exclude: Iterable[str] = ()) -> list[Job]:
+        """Jobs of one status in a worker lane, in the order the worker takes them (oldest first)."""
+        where, params = self._lane_filter(kinds, exclude)
+        where.insert(0, "status = ?")
+        with self._connect() as conn:
+            rows = conn.execute(f"SELECT * FROM jobs WHERE {' AND '.join(where)} ORDER BY created_at, rowid",
+                                [status, *params])
+            return [self._job(r) for r in rows]
+
     def requeue_interrupted(self) -> int:
         """Jobs left 'running' by a crash or restart resume from their artifacts."""
         with self._connect() as conn:
-            return conn.execute("UPDATE jobs SET status = 'queued' WHERE status = 'running'").rowcount
+            return conn.execute("UPDATE jobs SET status = 'queued', activity = NULL WHERE status = 'running'").rowcount
 
     def delete(self, job_id: str) -> None:
         with self._connect() as conn:

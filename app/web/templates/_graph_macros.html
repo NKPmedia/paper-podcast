@@ -215,7 +215,7 @@ Recherche {{ option_labels.depths.get(o.get("research_depth"), "Normal") }} · {
 
 {% macro job_lines(view) %}
 {% for j in view.jobs %}
-<p class="job-line" data-job-line>⏳ <strong>{{ j.label }}</strong> {{ "wartet" if j.status == "queued" else "läuft" }}{% if j.message %} – {{ j.message }}{% endif %} <a href="/episodes/{{ j.id }}">Auftrag ansehen</a></p>
+<p class="job-line" data-job-line data-live-job="{{ j.id }}">⏳ <strong>{{ j.label }}</strong> {{ "wartet" if j.status == "queued" else "läuft" }}{% if j.message %}<span data-static-message> – {{ j.message }}</span>{% endif %} <a href="/episodes/{{ j.id }}">Auftrag ansehen</a><span class="live-text" data-live-text></span></p>
 {% endfor %}
 {% endmacro %}
 

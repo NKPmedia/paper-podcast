@@ -15,6 +15,7 @@ import asyncio
 import getpass
 import logging
 import sys
+import time
 from pathlib import Path
 
 from app.auth import hash_password
@@ -39,8 +40,21 @@ def _parse_kv(values: list[str]) -> dict[str, str]:
     return result
 
 
+_last_print = {"stage": "", "at": 0.0}
+
+
 def _progress(stage: str, description: str) -> None:
+    """Print a step; frequent updates within one stage (TTS lines, downloads) at most every 2 seconds."""
+    moment = time.monotonic()
+    if stage == _last_print["stage"] and moment - _last_print["at"] < 2:
+        return
+    _last_print.update(stage=stage, at=moment)
     print(f"==> [{stage}] {description}", flush=True)
+
+
+def _activity(text: str) -> None:
+    """What Claude does right now (already throttled by the pipeline)."""
+    print(f"      … {text}", flush=True)
 
 
 def ask_questions(questions: list[dict]) -> list[str]:
@@ -64,6 +78,7 @@ async def _run(job_dir: Path, from_stage: str | None) -> None:
     settings = get_settings()
     while True:
         ctx = load_context(job_dir, settings)
+        ctx.on_activity = _activity
         try:
             mp3 = await run_pipeline(ctx, progress=_progress, from_stage=from_stage)
         except NeedsInput as exc:

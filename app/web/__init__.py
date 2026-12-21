@@ -37,6 +37,7 @@ from app.tts import TTS_LABELS, resolve_tts
 from app.pipeline import clarify
 from app.pipeline.research import PROFILES, depth_hint
 from app import library
+from app.progress import progress_fields
 from app.pipeline import STAGE_ARTIFACTS, prompt_context, slugify, stages_for, stages_of_kind
 from app.prompts import BLOCK_DESCRIPTIONS, BLOCK_TITLES, PromptStore
 from app.skills import STAGES as SKILL_STAGES
@@ -414,13 +415,20 @@ def create_app(
         app, settings=settings, service=service, store=store, templates=templates, render=render,
         require_user=require_user, check_csrf=check_csrf, csrf_token=csrf_token, flash=flash, redirect=redirect,
         labels=OPTION_LABELS, status_labels={**STATUS_LABELS, "planned": "Geplant"},
+        job_summary=lambda job: job_summary(job),
     )
 
     # --- episodes -----------------------------------------------------------------
 
     def job_summary(job) -> dict:
+        try:
+            job_dir = service.job_dir(job.id) if job.status in ("queued", "running", "waiting") else None
+        except JobError:
+            job_dir = None
         return {
+            **progress_fields(store, job, job_dir, STAGE_LABELS),
             "id": job.id,
+            "kind": job.kind,
             "status": job.status,
             "status_label": STATUS_LABELS[job.status],
             "stage": job.stage,
@@ -448,6 +456,7 @@ def create_app(
             request, "index.html", tag_filter=tag_filter["name"] if tag_filter else "",
             tags={n["job_id"]: n["tags"] for n in graph.nodes() if n["job_id"]}, jobs=jobs,
             active=[j for j in jobs if j.active or j.status == "waiting"],
+            progress={j.id: job_summary(j) for j in jobs if j.active or j.status == "waiting"},
             claude_ok=claude_auth_configured(),
             check_problems=[c["message"] for c in checker.cached().values() if c["state"] == "error"],
         )
@@ -657,7 +666,7 @@ def create_app(
             base_id = req.get("base_node_id" if job.kind == "plan" else "node_id")
         names = stages_of_kind(job.kind)
         return render(
-            request, "job_graph.html", job=job, result=result, items=items,
+            request, "job_graph.html", job=job, progress=job_summary(job), result=result, items=items,
             base=graph.get(base_id) if base_id else None, edge_labels=EDGE_LABELS, depths=DEPTH_LABELS,
             lengths=LENGTH_LABELS, kind_label=KIND_LABELS[job.kind], stage_names=names,
             stages=[(s, (job_dir / STAGE_ARTIFACTS[s]).exists()) for s in names],
@@ -678,7 +687,7 @@ def create_app(
         log_entries = read_log(job_dir)
         return render(
             request, "episode.html",
-            job=job,
+            job=job, progress=job_summary(job),
             options=request_data.get("request", {}).get("options", {}),
             lengths=LENGTH_LABELS, depths=DEPTH_LABELS, angle_labels=ANGLE_LABELS,
             stages=[(s, (job_dir / STAGE_ARTIFACTS[s]).exists()) for s in job_stages],

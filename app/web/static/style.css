@@ -330,7 +330,8 @@ main:has(.graph-page) { max-width: none; padding-bottom: 0; }
   .graph-canvas { flex: 1 1 0; min-height: 150px; }
   .graph-filters { flex-basis: 100%; }
   .graph-buttons button, .graph-buttons a.button { flex: 1 1 auto; }
-  .graph-status { bottom: auto; top: 8px; }
+  /* above the canvas, not on it: running jobs would hide the top of the graph */
+  .graph-status { position: static; order: -1; max-width: none; padding: 4px 10px; border: 1px solid var(--border); }
   .chip { line-height: 2; }
   button.chip-x { min-width: 32px; min-height: 32px; }
 }
@@ -399,3 +400,18 @@ ul.devices li { padding: 8px 0; }
 @media (display-mode: standalone) {
   body { overscroll-behavior-y: none; }
 }
+
+/* live progress of a job (episode / job page, list rows, graph panel) */
+.progress-block { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; }
+.progress-block p { margin: 4px 0; }
+.progress-step { font-weight: 600; }
+.activity { color: var(--accent); font-size: 0.95rem; overflow-wrap: anywhere; }
+.activity::before { content: "⚙ "; }
+.progress-times { font-variant-numeric: tabular-nums; }
+.job-progress { flex-basis: 100%; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.job-step { font-size: 0.9rem; font-weight: 600; }
+.job-progress .job-note { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.live-text { display: block; white-space: pre-line; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.live-text:empty { display: none; }
+.graph-status { border-radius: 12px; font-size: 0.8rem; line-height: 1.35; max-height: 5.6em; overflow: hidden; }
+.graph-status > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

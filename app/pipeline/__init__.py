@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from app.claude import AgentSDKRunner, ClaudeRunner
+from app.claude import AgentSDKRunner, ClaudeCall, ClaudeRunner, emit_activity
 from app.config import Settings
 from app.errors import NeedsInput, log_text
 from app.graph import GraphStore
@@ -29,6 +29,8 @@ from app.skills import SkillStore
 from app.tts import TTSProvider, make_tts
 
 ProgressCallback = Callable[[str, str], Awaitable[None] | None]
+ActivityCallback = Callable[[str], Awaitable[None] | None]
+ACTIVITY_INTERVAL = 2.0  # seconds: at most one activity update per job in this time
 
 
 class EpisodeLog:
@@ -58,19 +60,44 @@ class EpisodeContext:
     progress: ProgressCallback | None = None
     # Called with the episode title as soon as the AI has chosen one (research, then script).
     on_title: Callable[[str], Awaitable[None] | None] | None = None
+    # Called with what Claude does right now (a tool use), at most once per ACTIVITY_INTERVAL.
+    on_activity: ActivityCallback | None = None
     log: EpisodeLog = field(init=False)
+    _last_activity: float | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         self.log = EpisodeLog(self.job_dir / "log.jsonl")
         if self.graph is None:
             self.graph = GraphStore(self.settings.db_path)
 
-    async def notify(self, stage: str, message: str) -> None:
-        self.log.write("progress", stage=stage, message=message)
+    async def notify(self, stage: str, message: str, log: bool = True) -> None:
+        """Report the current step. ``log=False`` for frequent updates (they stay out of log.jsonl)."""
+        if log:
+            self.log.write("progress", stage=stage, message=message)
+        self._last_activity = None  # the next activity line is shown at once
         if self.progress:
             maybe = self.progress(stage, message)
             if maybe is not None:
                 await maybe
+
+    async def activity(self, text: str, label: str = "") -> None:
+        """What Claude does right now, e.g. „sucht im Web: …“; with ``label`` (a parallel scout) as a prefix.
+
+        Stored apart from the message and throttled: the first line of a step passes at once, then at most
+        one per ACTIVITY_INTERVAL. Never logged, never raises."""
+        if self.on_activity is None:
+            return
+        moment = time.monotonic()
+        if self._last_activity is not None and moment - self._last_activity < ACTIVITY_INTERVAL:
+            return
+        self._last_activity = moment
+        await emit_activity(self.on_activity, f"{label}: {text}" if label else text)
+
+    async def run_claude(self, call: ClaudeCall, label: str = ""):
+        """Run a Claude call with its activity lines going to ``activity`` (``label`` prefixes them)."""
+        if call.on_activity is None:
+            call.on_activity = lambda text: self.activity(text, label)
+        return await self.claude.run(call)
 
     def log_claude(self, stage: str, model: str, result, **extra) -> None:
         """One ``claude`` log entry per call: model, cost, turns, tokens, skills."""

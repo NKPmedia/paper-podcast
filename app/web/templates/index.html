@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+{% import "_progress.html" as prog %}
 {% if not claude_ok %}
 <div class="flash error">Claude ist nicht eingerichtet: Es fehlt der Claude-Token. Erzeuge ihn auf deinem Rechner mit <code>claude setup-token</code> und trag ihn unter <a href="/settings#claude">Einstellungen → Claude</a> ein. Bis dahin schlagen Episoden fehl.</div>
 {% endif %}
@@ -36,7 +37,7 @@
     <li data-job-id="{{ job.id }}">
       <a href="/episodes/{{ job.id }}" class="job-title">{{ job.display_title }}</a>
       <span class="badge {{ job.status }}" data-field="status">{{ status_labels[job.status] }}{% if job.status == "running" and job.stage %} · {{ stage_labels.get(job.stage, job.stage) }}{% endif %}</span>
-      {% if job.status == "waiting" %}<a class="job-note" href="/episodes/{{ job.id }}">❓ Claude hat Rückfragen – jetzt beantworten</a>{% elif job.message and job.status == "running" %}<span class="job-note muted" data-field="message">{{ job.message }}</span>{% endif %}
+      {% if job.status == "waiting" %}<a class="job-note" href="/episodes/{{ job.id }}">❓ Claude hat Rückfragen – jetzt beantworten</a>{% else %}{{ prog.row(progress[job.id]) }}{% endif %}
     </li>
     {% endfor %}
   </ul>

@@ -24,7 +24,10 @@
     if (!form || event.defaultPrevented) return;
     event.preventDefault();
     const buttons = Array.from(form.querySelectorAll("button"));
+    const main = event.submitter || buttons[0];
+    const label = main ? main.textContent : "";
     buttons.forEach((b) => { b.disabled = true; });
+    if (main) main.textContent = "Wird gesendet …";  // until the server answers
     try {
       const response = await fetch(form.getAttribute("action"), {
         method: "POST",
@@ -49,6 +52,7 @@
       note(form, "Keine Verbindung zum Server. Bitte noch einmal versuchen.", false);
     } finally {
       buttons.forEach((b) => { b.disabled = false; });
+      if (main) main.textContent = label;
     }
   });
 
