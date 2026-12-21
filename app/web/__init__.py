@@ -43,7 +43,7 @@ from app.prompts import BLOCK_DESCRIPTIONS, BLOCK_TITLES, PromptStore
 from app.skills import STAGES as SKILL_STAGES
 from app.skills import MAX_ZIP_BYTES, SkillError, SkillStore
 from app.push import PushError, PushNotifier, PushService
-from app.web import pwa, settings_ui
+from app.web import graph_routes, pwa, settings_ui
 from app.web.connectors import base_url, register_feed
 
 log = logging.getLogger(__name__)
@@ -72,6 +72,12 @@ SOURCE_FILTER_LABELS = {
     "all": "Alle Quellen",
     "peer_reviewed": "Nur peer-reviewed (Journals und Konferenzen, keine reinen Preprints)",
     "top": "Nur Top-Konferenzen/-Journals und Top-Paper",
+}
+OPTION_LABELS = {  # short labels for the option fields of the graph panel and the episode page
+    "depths": DEPTH_LABELS, "lengths": LENGTH_LABELS, "languages": LANGUAGE_LABELS,
+    "audiences": {"regular": "Kenne die bisherigen Folgen", "newcomer": "Neueinsteiger"},
+    "tts": {"": "Standard", "edge": "Edge", "gemini": "Gemini"},
+    "source_filters": {"all": "Alle Quellen", "peer_reviewed": "Nur peer-reviewed", "top": "Nur Top-Quellen"},
 }
 AUDIENCE_LABELS = {
     "regular": "Ich kenne die bisherigen Folgen – Bekanntes nur kurz auffrischen, dafür tiefer einsteigen",
@@ -234,7 +240,9 @@ def create_app(
             raise BadCsrf()
 
     def flash(request: Request, message: str, kind: str = "info") -> None:
-        request.session.setdefault("flash", []).append({"message": message, "kind": kind})
+        # Assign a new list: Starlette writes the session cookie only when the session itself was modified,
+        # and appending to a list that is already in it does not count (a second message got lost).
+        request.session["flash"] = [*request.session.get("flash", []), {"message": message, "kind": kind}]
 
     def render(request: Request, template: str, status_code: int = 200, **context) -> Response:
         messages = request.session.pop("flash", [])
@@ -263,6 +271,8 @@ def create_app(
                        "Passwort setzt du mit: docker compose exec paper-podcast python -m app.cli set-password")
         else:
             message = "Das Formular ist abgelaufen. Bitte die Seite neu laden und noch einmal absenden."
+        if "application/json" in request.headers.get("accept", ""):
+            return JSONResponse({"ok": False, "error": message}, status_code=400)
         return render(request, "error.html", 400, message=message)
 
     # --- first-run setup and settings ------------------------------------------------
@@ -400,6 +410,12 @@ def create_app(
         request.session.clear()
         return redirect("/login")
 
+    graph_routes.register(
+        app, settings=settings, service=service, store=store, templates=templates, render=render,
+        require_user=require_user, check_csrf=check_csrf, csrf_token=csrf_token, flash=flash, redirect=redirect,
+        labels=OPTION_LABELS, status_labels={**STATUS_LABELS, "planned": "Geplant"},
+    )
+
     # --- episodes -----------------------------------------------------------------
 
     def job_summary(job) -> dict:
@@ -417,15 +433,19 @@ def create_app(
         }
 
     @app.get("/")
-    async def index(request: Request, topic: str = "", parent: str = "", kind: str = ""):
+    async def index(request: Request, topic: str = "", parent: str = "", kind: str = "", tag: str = ""):
         require_user(request)
         if topic or parent:  # old links to the form on the start page
             query = "&".join(f"{k}={quote(v)}" for k, v in (("topic", topic), ("parent", parent), ("kind", kind))
                              if v)
             return redirect(f"/new?{query}")
         jobs = store.list(100)
+        tag_filter = graph.find_tag(tag) if tag else None
+        if tag_filter:  # a parent tag includes its sub-tags
+            wanted = {n["job_id"] for n in graph.nodes_with_tag(tag_filter["id"])}
+            jobs = [j for j in jobs if j.id in wanted]
         return render(
-            request, "index.html",
+            request, "index.html", tag_filter=tag_filter["name"] if tag_filter else "",
             tags={n["job_id"]: n["tags"] for n in graph.nodes() if n["job_id"]}, jobs=jobs,
             active=[j for j in jobs if j.active or j.status == "waiting"],
             claude_ok=claude_auth_configured(),
@@ -439,7 +459,7 @@ def create_app(
         return render(
             request, "new.html",
             prefill={"topic": topic[:2000], "parent": parent_node["id"] if parent_node else "",
-                     "parent_title": (parent_node or {}).get("title", ""),
+                     "parent_label": f"{parent_node['title']} · {parent_node['id']}" if parent_node else "",
                      "kind": kind if kind in STRUCTURAL else "builds_on"},
             audiences=AUDIENCE_LABELS,
             tts_default=resolve_tts(settings), gemini_ready=bool(settings.gemini_api_key),
@@ -584,14 +604,24 @@ def create_app(
                 tts=str(form.get("tts", "")),
                 source_filter=SourceFilter(form.get("source_filter", "all")),
             )
-            parent = str(form.get("parent", "")).strip()
-            kind = str(form.get("kind", "builds_on"))
+            parents = []
+            kinds = [str(k) for k in form.getlist("kind")]
+            for i, value in enumerate(str(v) for v in form.getlist("parent")):
+                if not value.strip():
+                    continue
+                found = app.state.resolve_node(value)
+                if found is None:
+                    raise GraphError(f"Den Knoten „{value.strip()}“ gibt es nicht. Bitte aus der Liste wählen.")
+                parents.append((found["id"], kinds[i] if i < len(kinds) else "builds_on"))
             job = service.submit(EpisodeRequest(topic=topic, options=options), origin="web",
-                                 parents=[(parent, kind)] if parent else [])
+                                 parents=list(dict.fromkeys(parents)))
         except (TemplateSyntaxError, UndefinedError) as exc:
             flash(request, "Konnte die Episode nicht anlegen: Ein Prompt-Zusatz (unter „Erweitert“) oder ein "
                   f"gespeicherter Prompt-Block enthält ungültige Vorlagen-Syntax mit {{{{ … }}}} oder {{% … %}}: {exc}. "
                   "Geschweifte Klammern als Text bitte vermeiden oder unter Prompts korrigieren.", "error")
+            return redirect("/new")
+        except GraphError as exc:
+            flash(request, f"Konnte die Episode nicht anlegen: {exc}", "error")
             return redirect("/new")
         except (ValueError, KeyError) as exc:
             text = str(exc).strip("'\"")
@@ -673,9 +703,7 @@ def create_app(
             names={"host": settings.host_name, "expert": settings.expert_name},
             stage_names=job_stages,
             memory=library.load_memory(job_dir),
-            node=(node := graph.by_job(job_id)),
-            graph_parents=graph.parents(node["id"]) if node else [],
-            graph_children=graph.children(node["id"]) if node else [],
+            node=graph.by_job(job_id),
             edge_labels=EDGE_LABELS,
             audiences=AUDIENCE_LABELS,
             tts_used=(_read_json(job_dir / "episode.json") or {}).get("tts", ""),
@@ -787,8 +815,17 @@ def create_app(
 
     @app.post("/episodes/{job_id}/delete")
     async def delete(request: Request, job_id: str):
-        await job_action(request, job_id, lambda form: service.delete(job_id))
+        kept = {}
+
+        def delete_job(form):
+            kept["node"] = service.delete(job_id)
+
+        await job_action(request, job_id, delete_job)
         if store.get(job_id) is None:
+            if node := kept.get("node"):
+                flash(request, f"Folge gelöscht. Der Knoten „{node['title']}“ bleibt als geplant im Graphen, weil "
+                               "andere Knoten darauf aufbauen oder er aus einer Planung stammt.")
+                return redirect(f"/graph?focus={node['id']}")
             return redirect("/")
         return redirect(f"/episodes/{job_id}")
 

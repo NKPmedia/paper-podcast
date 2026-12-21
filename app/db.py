@@ -131,7 +131,7 @@ class JobStore:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                f"SELECT * FROM jobs WHERE {' AND '.join(where)} ORDER BY created_at, id LIMIT 1", params
+                f"SELECT * FROM jobs WHERE {' AND '.join(where)} ORDER BY created_at, rowid LIMIT 1", params
             ).fetchone()
             if row is None:
                 conn.execute("COMMIT")

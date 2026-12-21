@@ -4,9 +4,19 @@ A self-hosted server that turns a topic or paper description into a German or En
 two-person podcast (chosen per episode): Claude Code researches the topic on the web, writes a dialogue
 between a curious host and an expert, and a free online TTS speaks it.
 
-See [PLAN.md](PLAN.md) for the full design. The core pipeline, the handout, the
-password-protected web UI (installable on the phone as an app, with push notifications)
-and the podcast feed are implemented.
+See [PLAN.md](PLAN.md) for the full design. Implemented so far:
+- the core pipeline and the handout;
+- the password-protected web UI, installable on the phone as an app, with push
+  notifications;
+- the knowledge graph of all episodes, with tags;
+- the podcast feed.
+
+> **Upgrading from a version with series ("Reihen"):** the first start of this
+> version deletes **all existing episodes, jobs and series**, irreversibly. It
+> writes the marker `/data/.graph-v1` so this happens only once. Settings, prompts,
+> skills, uploads, push subscriptions and the feed token stay. Back up
+> `/data/episodes` first if you want to keep the MP3s. The Telegram bot is gone;
+> stored Telegram settings are ignored.
 
 ## Prebuilt image (GitHub Actions)
 
@@ -115,14 +125,20 @@ finished audio as `episode.mp3`.
 | Page | What you can do |
 |---|---|
 | Episodes (start page) | The list of all episodes with live status, plus what is running right now. |
-| New episode (`/new`) | Start an episode: topic, length, research depth, language (German or English), extra wishes, and optional additions to prompt blocks or extra skills for this episode only. |
-| Episode | See live progress per stage, the research plan and how each paper was read. Play the episode with a chapter list and download the MP3. Read the script, research notes and sources. See the **Claude usage** (total tokens: input, output, cache reads and writes, plus the API-equivalent cost, and every call with model, turns and tokens) and the **process log** ("Ablauf": every stage, Claude call, download, retry and error with timestamps). See the research details: candidates, selection and which full texts were downloaded. Cancel, resume after an error, re-generate from a stage, or delete. |
+| New episode (`/new`) | Start an episode: topic, length, research depth, language (German or English), extra wishes, and optional additions to prompt blocks or extra skills for this episode only. **Anknüpfen an:** optionally one or more existing nodes it builds on, goes deeper into or broadens. |
+| Graph (`/graph`) | The knowledge graph of all episodes (see below). Pan and zoom, filter by tag (a tag includes its sub-tags), search, and a focus mode showing a node with its neighbours (`?focus=<node>`). Tapping a node opens a panel (a bottom sheet on the phone) with its tags, summary or goal, edges, options and all actions. "Gebiet planen" plans a new field. |
+| Tags (`/tags`) | The tag tree with counts and descriptions: rename, describe, move under another tag, merge or delete. A tag opens the graph filtered by it. |
+| Episode | **Im Graphen:** tags, parents, children and planned children (each planned child with its research depth and "Folge erstellen"), plus the actions Vertiefen, Erweitern and Reihe ab hier planen. Follow-up suggestions can be started right away or kept as planned nodes. See live progress per stage, the research plan and how each paper was read. Play the episode with a chapter list and download the MP3. Read the script, research notes and sources. See the **Claude usage** (total tokens: input, output, cache reads and writes, plus the API-equivalent cost, and every call with model, turns and tokens) and the **process log** ("Ablauf": every stage, Claude call, download, retry and error with timestamps). See the research details: candidates, selection and which full texts were downloaded. Cancel, resume after an error, re-generate from a stage, or delete. |
 | More (`/more`) | Turn push notifications on or off, see and remove registered devices, install the app, and reach prompts, skills, connections and settings. |
 | Prompts | Edit the prompt blocks with preview and syntax check, and reset them to the default. |
 | Skills | Choose which skills each stage uses. View the bundled skills; editing one creates your own copy, which you can reset later. Create new skills or import a `.zip`. |
 
 **Job handling:**
-- One job runs at a time; further jobs wait in a queue.
+- Episodes and planning jobs run one at a time; further jobs wait in a queue.
+- Expansions ("Vertiefen", "Erweitern") run in a second, quick lane. They never
+  wait behind a running episode, and at most one runs at a time.
+- **Einstellungen → Claude → Parallele Claude-Aufrufe** caps the Claude Code
+  processes of both lanes together.
 - After a restart, an interrupted job continues from its last finished step.
 
 **Security:**
@@ -136,10 +152,85 @@ finished audio as `episode.mp3`.
   only contain the title, a short summary and a link. Dead subscriptions (404/410)
   are removed automatically.
 
+## Knowledge graph
+
+All episodes hang in one big graph. There are no series any more: a "series" is
+simply a branch of the graph.
+
+**Nodes:**
+- A node is an episode (finished, queued, running or failed) or a **planned**
+  episode that does not exist yet.
+- A planned node keeps its own episode options: **research depth** (Schnell /
+  Normal / Gründlich), length, language, prior knowledge, handout, voice and
+  sources.
+- You can change these options per node at any time, and once more when you
+  produce the episode.
+
+**Edges:** directed, from the more basic node to the one that goes on from it. Each
+edge has a short reason. There are four kinds:
+
+| Kind | Meaning |
+|---|---|
+| baut auf | builds on |
+| vertieft | goes deeper into a sub-topic |
+| erweitert | broadens to a neighbouring topic |
+| erwähnt | the episode mentions an earlier one; set automatically from the script |
+
+The first three can never form a cycle.
+
+**Tags:**
+- There is one shared vocabulary, which can be hierarchical (e.g.
+  `Machine Learning › Reinforcement Learning › Continual RL`).
+- Claude manages it through its own tools: it searches, creates, renames, moves and
+  merges tags, and tags every episode and every planned node.
+- It reuses existing tags first. You can rename, move, merge and delete tags
+  yourself on the Tags page.
+
+**Growing the graph from a node:**
+- **Vertiefen** / **Erweitern** (quick, 1–3 minutes): Claude looks at the node, its
+  neighbours, the podcast memory and the tag tree, runs at most 3 web searches,
+  and proposes 3–5 planned nodes. You can give a hint and the number.
+- **Reihe ab hier planen** (thorough, 15–30 minutes): a deep overview research of
+  the field around the node. Then Claude plans a whole branch: parts with goals,
+  key points, sources, tags and what builds on what.
+  - You can revise the plan in your own words.
+  - Parts that were already produced stay fixed.
+  - **Neues Gebiet planen** does the same without a base node.
+- Produce a planned node, or **all planned nodes below one**. All planned nodes
+  below one are produced parents first, so every episode can use its finished
+  parents.
+
+**Episodes use their neighbours.** When an episode is made, it gets:
+- the **parents'** long summaries, key concepts and tags;
+- the parents' **research notes and papers**, copied to `neighbors/<node>/`. The
+  research builds on them instead of repeating them, and the script opens with a
+  short recap ("last time …");
+- the **siblings** (other children of the parents), in one line each, to avoid
+  overlap;
+- the **planned children**, so the episode does not pre-empt them; the closing
+  teaser points to the first one;
+- **graph tools** (search by text or tag, read any node's summary or research
+  notes, walk the neighbours), so Claude can look further than one step.
+
+A normal episode without a parent is still possible. Afterwards Claude tags it and
+links it to related nodes; you can remove those links.
+
+**Deleting and revising:**
+- Deleting an episode that others build on, or that came from a plan, keeps its
+  node as a planned node with the episode's options, so the branch stays
+  connected.
+- Revising a plan or retrying an expansion replaces only the proposed nodes you
+  have not built on. Nodes with your own edges or children stay.
+- A re-proposed node with the same title keeps the options and tags you gave the
+  old one.
+
+**Offline:** the graph libraries are bundled and cached by the app, but the graph
+data needs a connection.
+
 ## Phone app (PWA)
 
 The web UI is an installable web app and the main way to use Paper Podcast. On a
-phone it shows a tab bar at the bottom (Episoden · Neu · Reihen · Mehr).
+phone it shows a tab bar at the bottom (Episoden · Neu · Graph · Mehr).
 
 **Requirements:**
 - The server must be reached over **HTTPS** (e.g. behind a reverse proxy or a
@@ -156,9 +247,15 @@ phone it shows a tab bar at the bottom (Episoden · Neu · Reihen · Mehr).
   notifications on iOS need iOS 16.4 or newer and only work in the installed app.
 
 **Notifications:** Under **Mehr → Mitteilungen** each device can turn them on.
-You get one when Claude has questions about an episode, when an episode is
-finished, when a job fails, and when a series plan is ready. Tapping it opens the
-matching page. The VAPID key is generated once on first start and stored with the
+You get one when:
+- Claude has questions about an episode;
+- an episode is finished;
+- a job fails;
+- a plan is ready;
+- the proposals of an expansion are ready.
+
+Tapping it opens the matching page; plans and expansions open the graph, focused on
+the node. The VAPID key is generated once on first start and stored with the
 other secrets in the database; changing it invalidates all device subscriptions.
 
 **Player:** skip −15 s / +30 s, chapter jumps, playback speed, the last position
@@ -217,6 +314,7 @@ docker compose exec app python -m app.cli skills    # list skills
 | handout (optional) | Claude writes the handout body in **LaTeX**, with properly typeset formulas, tables and a glossary, plus matplotlib code for 1–3 figures. Our code renders the figures as vector PDFs in a sandbox and compiles the document with **pdflatex** under a fixed preamble. If compilation fails, Claude gets the error log and up to two repair rounds. Everything the script points to ("steht im Handout") is included | `handout/` (incl. `handout.tex`), `handout.pdf` |
 | tts | **Gemini** multi-speaker TTS (one request per chapter, both voices in one natural take) when `GEMINI_API_KEY` is set. When its free quota runs out, it switches to **Edge TTS** for the whole episode, so voices are never mixed. Without a key it uses Edge TTS: one clip per line, free, no key. Finished clips are reused on resume. | `clips/` |
 | audio | Clips joined with pauses, optional intro/outro, loudness normalized to -16 LUFS, MP3 with ID3 tags and chapters | `episode.mp3`, `episode.json` |
+| memory | Claude summarizes the episode (a one-line mini summary for every later prompt, a longer reference summary for referring back), suggests follow-ups, **tags** it with its tag tools and **links** it to up to 3 related nodes. Script references to earlier episodes become "erwähnt" edges. Failures here never fail the episode | `memory.json`, tags and edges in the graph |
 
 **Clarifying questions.** Before the research starts, the main model looks at the
 topic (with up to 3 quick web searches) and decides whether it is clear. If it is not

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Neue Episode · {{ settings.podcast_name }}{% endblock %}
+{% block head %}<script src="/static/nodes.js" defer></script>{% endblock %}
 {% block content %}
 {% if not claude_ok %}
 <div class="flash error">Claude ist nicht eingerichtet: Es fehlt der Claude-Token. Erzeuge ihn auf deinem Rechner mit <code>claude setup-token</code> und trag ihn unter <a href="/settings#claude">Einstellungen → Claude</a> ein. Bis dahin schlagen Episoden fehl.</div>
@@ -9,10 +10,21 @@
   <p class="hint">Tipp: In der installierten App auf Android kannst du einen Link oder Text aus einer anderen App direkt hierher <b>teilen</b>.</p>
   <form method="post" action="/episodes">
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    {% if prefill.parent %}
-    <input type="hidden" name="parent" value="{{ prefill.parent }}">
-    <input type="hidden" name="kind" value="{{ prefill.kind }}">
-    <p class="hint">Knüpft an „{{ prefill.parent_title }}“ an – die neue Folge nutzt ihr Wissen, statt die Grundlagen zu wiederholen.</p>
+    {% set choices = node_choices() %}
+    {% if choices %}
+    <fieldset class="parents" data-parents>
+      <legend>Anknüpfen an <span class="hint">optional</span></legend>
+      <p class="hint">Wähle Folgen oder geplante Knoten aus dem Graphen, auf denen die neue Folge aufbaut: Sie nutzt ihr Wissen, statt die Grundlagen zu wiederholen. Ohne Auswahl entsteht eine eigenständige Folge.</p>
+      <datalist id="parent-choices">{% for c in choices %}<option value="{{ c.label }}">{% endfor %}</datalist>
+      {% set rows = [prefill.parent_label] if prefill.parent else [] %}
+      {% for label in rows + ["", "", ""] %}
+      <div class="parent-row {% if loop.index0 > rows | length %}js-extra{% endif %}" data-parent-row>
+        <input name="parent" list="parent-choices" value="{{ label }}" placeholder="Folge oder Knoten suchen …" autocomplete="off" aria-label="Anknüpfen an">
+        <select name="kind" aria-label="Art der Verbindung">{% for value, text in edge_kinds.items() %}<option value="{{ value }}" {% if label and value == prefill.kind %}selected{% endif %}>{{ text }}</option>{% endfor %}</select>
+      </div>
+      {% endfor %}
+      <button type="button" class="link" data-parent-add hidden>＋ weiterer Knoten</button>
+    </fieldset>
     {% endif %}
     <label>Thema oder Paper
       <textarea name="topic" rows="3" required placeholder="z.B. „Das Mamba-Paper von Gu und Dao“ oder „Neue Entwicklungen bei Festkörperbatterien“">{{ prefill.topic }}</textarea>

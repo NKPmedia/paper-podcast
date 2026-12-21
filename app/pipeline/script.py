@@ -105,7 +105,9 @@ async def run(ctx) -> None:
     target_words = ctx.prompt_context["target_words"]
     papers = papers_for_prompt(ctx.job_dir)  # with notes on cut text, appendix and reading depth
     # Earlier episodes: only their mini summaries go into the prompt, the long ones are files in library/.
-    earlier = library.snapshot(ctx.job_dir, ctx.settings.episodes_dir)
+    graph_context.snapshot_neighbors(ctx.job_dir, ctx.settings, ctx.graph)  # refresh (research may have been skipped)
+    parents = graph_context.parent_job_ids(ctx.graph, ctx.job_dir.name)
+    earlier = library.snapshot(ctx.job_dir, ctx.settings.episodes_dir, include=parents)
 
     prompt = render_stage(
         "script",

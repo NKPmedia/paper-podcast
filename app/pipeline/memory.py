@@ -80,7 +80,8 @@ async def run(ctx) -> None:
     script = Script.model_validate_json(ctx.path("script.json").read_text(encoding="utf-8"))
     sources = [Source(**s) for s in json.loads(ctx.path("sources.json").read_text(encoding="utf-8"))]
     opts = ctx.request.options
-    known = library.entries(ctx.settings.episodes_dir, exclude=ctx.job_dir.name)
+    known = library.entries(ctx.settings.episodes_dir, exclude=ctx.job_dir.name,
+                            include=graph_context.parent_job_ids(ctx.graph, ctx.job_dir.name))
     node = ctx.graph.by_job(ctx.job_dir.name)  # None for an episode made outside the web app (CLI)
     neighbours = graph_context.neighbor_context(ctx.settings, ctx.graph, ctx.job_dir.name)
     prompt = render_stage(

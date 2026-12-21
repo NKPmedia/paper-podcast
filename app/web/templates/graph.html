@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% import "_graph_macros.html" as g with context %}
+{% block title %}Graph · {{ settings.podcast_name }}{% endblock %}
+{% block head %}
+  <script src="/static/vendor/cytoscape.min.js" defer></script>
+  <script src="/static/vendor/cytoscape-dagre.min.js" defer></script>
+  <script src="/static/nodes.js" defer></script>
+  <script src="/static/graph.js" defer></script>
+{% endblock %}
+{% block content %}
+{% if empty %}
+<section class="card">
+  <h1>Der Graph ist noch leer</h1>
+  <p>Jede Folge wird ein Knoten im Graphen, verbunden mit den Folgen, auf denen sie aufbaut. So fängst du an:</p>
+  <ul>
+    <li><a href="/new">Neue Episode</a> erstellen – sie ist der erste Knoten. Danach kannst du an ihr <b>Vertiefen</b>, <b>Erweitern</b> oder eine <b>Reihe ab hier planen</b>.</li>
+    <li>Oder gleich ein ganzes Gebiet planen: Claude recherchiert und legt geplante Folgen mit ihren Verbindungen an.</li>
+  </ul>
+  {{ g.plan_form(None, open=True) }}
+</section>
+{% else %}
+<div class="graph-page" data-graph data-focus="{{ focus }}" data-tag="{{ tag }}">
+  <div class="graph-toolbar">
+    <div class="graph-filters">
+      <label class="sr-only" for="graph-search">Suchen</label>
+      <input type="search" id="graph-search" placeholder="Suchen …" autocomplete="off" data-graph-search>
+      <label class="sr-only" for="graph-tag">Tag-Filter</label>
+      <select id="graph-tag" data-graph-tag aria-label="Nach Tag filtern">
+        <option value="">Alle Tags</option>
+        {% for t in tags %}<option value="{{ t.name }}" {% if t.name|lower == tag|lower %}selected{% endif %}>{{ "– " * t.depth }}{{ t.name }} ({{ t.count }})</option>{% endfor %}
+      </select>
+    </div>
+    <div class="graph-buttons">
+      <button type="button" data-graph-fit>Einpassen</button>
+      <button type="button" data-graph-legend aria-expanded="false">Legende</button>
+      <a class="button" href="/tags">Tags</a>
+      <button type="button" data-graph-new class="primary">＋ Gebiet planen</button>
+    </div>
+  </div>
+  <div class="focus-bar" data-focus-bar hidden>
+    <span>Fokus: <strong data-focus-title>{{ focus_title }}</strong> <span class="muted">(Umgebung bis <span data-focus-depth>2</span> Schritte)</span></span>
+    <span class="focus-actions">
+      <button type="button" data-focus-more>Größere Umgebung</button>
+      <button type="button" data-focus-all class="primary">Ganzen Graphen zeigen</button>
+    </span>
+  </div>
+  <div class="legend-box" data-legend hidden></div>
+  <div class="area-plan card" data-area-plan hidden>{{ g.plan_form(None, open=True) }}</div>
+  <div class="graph-body">
+    <div class="graph-canvas" data-canvas role="img" aria-label="Wissensgraph aller Folgen"></div>
+    <p class="graph-status" data-graph-status aria-live="polite"></p>
+    <aside class="node-panel" data-panel hidden aria-label="Knoten">
+      <div class="panel-bar">
+        <button type="button" data-panel-close aria-label="Schließen">✕ Schließen</button>
+      </div>
+      <div data-panel-content></div>
+    </aside>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

@@ -191,6 +191,26 @@ class JobService:
             fields["options"] = self._options(options, node["options"])
         return self.graph.update_node(node_id, **fields) if fields else node
 
+    def add_planned(self, parent_node_id: str, title: str, topic: str, goal: str = "", kind: str = "builds_on",
+                    why: str = "", options: dict | None = None) -> dict:
+        """Add one planned node under an existing node (e.g. a follow-up suggestion the user wants to keep).
+
+        The edge goes from the parent to the new node; its options are the parent's own, overlaid with
+        ``options``. Returns the new node; a bad parent or kind raises ``GraphError`` and adds nothing."""
+        parent = self.graph.get(parent_node_id)
+        if parent is None:
+            raise GraphError(f"Unbekannter Knoten: {parent_node_id}")
+        if kind not in STRUCTURAL:
+            raise GraphError(f"Ungültige Verbindungsart „{kind}“. Erlaubt: {', '.join(STRUCTURAL)}.")
+        stored = self._inherited_options(parent, options)
+        node = self.graph.add_node(" ".join(title.split())[:120] or topic, topic, goal=goal.strip(), options=stored)
+        try:
+            self.graph.add_edge(parent_node_id, node["id"], kind, why=why.strip(), created_by="user")
+        except GraphError:
+            self.graph.delete_node(node["id"])
+            raise
+        return self.graph.get(node["id"])
+
     def create_planned(self, node_id: str, origin: str = "web", options: dict | None = None) -> Job:
         """Produce one planned node as an episode: its topic and stored options, no clarifying questions.
 
@@ -332,14 +352,27 @@ class JobService:
         elif job.status == "running" and self.worker:
             await self.worker.cancel(job_id)
 
-    def delete(self, job_id: str) -> None:
+    def delete(self, job_id: str) -> dict | None:
+        """Delete a job and its files. Its node goes too, unless the episode came from a plan or others build
+        on it: then the node becomes a planned node again (with the episode's options), so the branch stays
+        connected and the episode can be made again. Returns that node, or None."""
         job = self._get(job_id)
         if job.active:
             raise JobError("Laufende Jobs zuerst abbrechen")
-        shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
+        kept = None
         if node := self.graph.by_job(job_id):
-            self.graph.delete_node(node["id"])
+            has_children = any(c["kind"] in STRUCTURAL for c in self.graph.children(node["id"]))
+            if job.kind == "episode" and (node["origin"] or node["goal"] or has_children):
+                try:
+                    options = option_dict(self.request(job_id).options)
+                except (OSError, ValueError, KeyError):
+                    options = None
+                kept = self.graph.detach_job(node["id"], options=options)
+            else:
+                self.graph.delete_node(node["id"])
+        shutil.rmtree(self.job_dir(job_id), ignore_errors=True)
         self.store.delete(job_id)
+        return kept
 
     def _get(self, job_id: str) -> Job:
         job = self.store.get(job_id)
@@ -479,6 +512,18 @@ class Worker:
         finally:
             self._running.pop(lane, None)
 
+        try:
+            self._finish(job, job_dir)
+        except Exception as exc:  # e.g. a broken result file: fail this job, never the lane
+            log.exception("Finishing job %s failed", job.id)
+            self.store.update(job.id, status="failed", error=format_error(exc, job.stage), from_stage=None,
+                              finished_at=now(), cost_usd=episode_cost(job_dir))
+            await self._emit(job.id, "failed")
+            return
+        await self._emit(job.id, "done")
+
+    def _finish(self, job: Job, job_dir: Path) -> None:
+        """Mark a job whose stages all ran as done, with its title and summary message."""
         if job.kind == "plan":
             plan = json.loads((job_dir / graph_plan.RESULT_FILE).read_text(encoding="utf-8"))
             self.store.update(
@@ -498,6 +543,5 @@ class Worker:
                 title=episode["title"], duration_s=episode["duration_seconds"],
                 finished_at=now(), cost_usd=episode_cost(job_dir),
             )
-            if node := self.service.graph.by_job(job.id):
+            if (node := self.service.graph.by_job(job.id)) and episode["title"].strip():
                 self.service.graph.update_node(node["id"], title=episode["title"])
-        await self._emit(job.id, "done")

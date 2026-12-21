@@ -238,6 +238,25 @@ class GraphStore:
         except sqlite3.IntegrityError as exc:
             raise GraphError(f"Zu dieser Folge gibt es schon einen Knoten ({job_id}).") from exc
 
+    def detach_job(self, node_id: str, options: dict | None = None, title: str | None = None) -> dict:
+        """An episode node becomes a planned node again (``job_id`` NULL), optionally with new options/title.
+
+        Edges and tags stay. Used when the episode is deleted but others build on it or it came from a plan."""
+        values: dict = {}
+        if options is not None:
+            values["options"] = json.dumps(dict(options), ensure_ascii=False)
+        if title is not None:
+            if not title.strip():
+                raise GraphError("Titel und Thema dürfen nicht leer sein.")
+            values["title"] = title.strip()
+        with self._transaction() as conn:
+            node = self._node(conn, node_id)
+            if not node["job_id"]:
+                raise GraphError("Dieser Knoten ist schon geplant.")
+            sets = ", ".join(["job_id = NULL", *(f"{k} = ?" for k in values)])
+            conn.execute(f"UPDATE graph_nodes SET {sets} WHERE id = ?", (*values.values(), node_id))
+            return self._node(conn, node_id)
+
     def delete_node(self, node_id: str) -> None:
         """Delete a node with its edges and tag links (the job is not touched)."""
         with self._transaction() as conn:

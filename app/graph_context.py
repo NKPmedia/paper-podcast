@@ -82,16 +82,19 @@ def neighbor_context(settings, graph: GraphStore, job_id: str) -> dict:
     copied = {p["id"] for p in _chosen_parents(parents)}
     for parent in parents:
         item = {"id": parent["id"], "job_id": parent["job_id"], "kind": parent["kind"], "why": parent["why"], "title": parent["title"],
-                "finished": parent["status"] == "done", "goal": parent["goal"]}
+                "finished": parent["status"] == "done", "goal": parent["goal"], "tags": parent["tags"]}
         if item["finished"]:
             memory = library.episode(episodes, parent["job_id"]) or {}
             item.update(mini=memory.get("mini", ""), reference=memory.get("reference", ""),
-                        key_concepts=memory.get("key_concepts", []), tags=parent["tags"],
+                        key_concepts=memory.get("key_concepts", []),
                         research="", papers=[])
             if parent["id"] in copied:
                 job_dir = episodes / parent["job_id"]
                 base = Path(NEIGHBORS_DIR) / parent["id"]
+                own_dir = episodes / job_id  # only list what was really copied into this episode
                 for rel in _source_files(job_dir):
+                    if not (own_dir / base / rel).exists():
+                        continue
                     if rel.name == "research.md":
                         item["research"] = str(base / rel)
                     else:
@@ -113,11 +116,19 @@ def neighbor_context(settings, graph: GraphStore, job_id: str) -> dict:
         if child["status"] == "done":
             context["children"].append({"id": child["id"], "kind": child["kind"], "title": child["title"],
                                         "mini": _line(child, library.episode(episodes, child["job_id"]))})
-        elif child["status"] == "planned":
+        else:  # planned, queued, running, waiting or failed: still upcoming
             context["planned_children"].append({"id": child["id"], "kind": child["kind"], "title": child["title"],
                                                 "goal": child["goal"], "covers": child["covers"]})
     context["children"] = context["children"][:MAX_CHILDREN]
     return context
+
+
+def parent_job_ids(graph: GraphStore, job_id: str) -> list[str]:
+    """Job ids of the finished structural parents of an episode (empty without a node)."""
+    node = graph.by_job(job_id)
+    if node is None:
+        return []
+    return [p["job_id"] for p in _structural(graph.parents(node["id"])) if p["status"] == "done" and p["job_id"]]
 
 
 def snapshot_neighbors(job_dir: Path, settings, graph: GraphStore) -> list[dict]:

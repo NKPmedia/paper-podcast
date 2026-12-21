@@ -38,7 +38,7 @@ This research maps a whole field. **Recent review articles and surveys (since {{
 {% if graph.parents %}
 # Earlier episodes this one builds on
 
-{% for p in graph.parents %}- "{{ p.title }}"{% if p.mini %}: {{ p.mini }}{% endif %}{% if p.research %} (notes: `{{ p.research }}`){% endif %}
+{% for p in graph.parents %}- "{{ p.title }}"{% if p.mini | default("") %}: {{ p.mini }}{% endif %}{% if p.research | default("") %} (notes: `{{ p.research }}`){% endif %}
 {% endfor %}
 Their notes and papers are in the working directory; the research plan already accounts for them. Do not write the same ground into the new notes again: refer to what they established in a sentence and spend your reading on what is new. You can look further around the knowledge graph with the read-only tools `graph_search`, `graph_node`, `graph_neighbors`, `graph_research` and `list_tags`.
 

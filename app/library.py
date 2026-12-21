@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Iterable
 from pathlib import Path
 
 MEMORY_FILE = "memory.json"
@@ -59,25 +60,37 @@ def episode(episodes_dir: Path, episode_id: str) -> dict | None:
     return _entry(episodes_dir / episode_id)
 
 
-def entries(episodes_dir: Path, exclude: str = "", limit: int = MAX_EPISODES) -> list[dict]:
-    """Finished episodes with a memory, newest first (job IDs start with a timestamp)."""
+def entries(episodes_dir: Path, exclude: str = "", limit: int | None = None,
+            include: Iterable[str] = ()) -> list[dict]:
+    """Finished episodes with a memory, newest first (job IDs start with a timestamp).
+
+    The ``limit`` newest ones, plus the ``include`` ids (e.g. the parents of an episode) even if older."""
     if not episodes_dir.exists():
         return []
+    limit = MAX_EPISODES if limit is None else limit
+    wanted = set(include)
     found = []
+    newest = 0
     for job_dir in sorted((d for d in episodes_dir.iterdir() if d.is_dir()), key=lambda d: d.name, reverse=True):
         if job_dir.name == exclude:
+            continue
+        within = newest < limit
+        if not within and job_dir.name not in wanted:
+            if newest >= limit and not wanted:
+                break
             continue
         entry = _entry(job_dir)
         if entry:
             found.append(entry)
-            if len(found) >= limit:
-                break
+            newest += within
     return found
 
 
-def snapshot(job_dir: Path, episodes_dir: Path) -> list[dict]:
-    """Copy the library into the job directory; returns the entries (newest first)."""
-    library = entries(episodes_dir, exclude=job_dir.name)
+def snapshot(job_dir: Path, episodes_dir: Path, include: Iterable[str] = ()) -> list[dict]:
+    """Copy the library into the job directory; returns the entries (newest first).
+
+    ``include``: ids that are part of it even beyond the newest ``MAX_EPISODES`` (finished parents)."""
+    library = entries(episodes_dir, exclude=job_dir.name, include=include)
     target = job_dir / LIBRARY_DIR
     shutil.rmtree(target, ignore_errors=True)
     if not library:

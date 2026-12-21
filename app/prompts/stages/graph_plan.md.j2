@@ -36,7 +36,7 @@ There is no base node: this plan opens a new area of the graph. `builds_on` indi
 {% endif %}{% if existing %}
 # Parts of this plan that already exist
 
-These were planned earlier and have since been produced or started. They stay as they are; plan only what is still missing, and let new parts build on them with `links` (their node id):
+These were planned earlier and have since been produced, started or connected by the listener to other nodes. They stay as they are; plan only what is still missing, and let new parts build on them with `links` (their node id):
 
 {% for p in existing %}- `{{ p.id }}` {{ p.title }} ({{ p.status }}){% if p.goal %}: {{ p.goal }}{% endif %}
 {% endfor %}{% endif %}{% if library %}
@@ -62,7 +62,13 @@ Do not plan a part that repeats one of these. A part may build on one: put its i
 
    Give each part 2 to 5 tags, reusing existing ones wherever one fits. Create a new tag with `create_tag` only when nothing fits (with a one-line description and a fitting parent). Tags are short noun phrases in English.
 6. Write the **arc**: where the plan starts, where it leads, and why in this order.
-{% if revisions %}
+{% if wishes %}
+# More wishes of the listener
+
+The listener asked for these changes to the plan; take them into account:
+
+{% for r in wishes %}- {{ r }}
+{% endfor %}{% endif %}{% if revisions %}
 # Revise the current plan
 
 The listener asked for changes:

@@ -120,8 +120,8 @@ async def test_follow_up_from_the_website(web_settings):
         assert f"parent={node_id}" in page.text and "Im Graphen" in page.text
 
         form = client.get(f"/new?topic=Dendriten&parent={node_id}")
-        assert "Knüpft an „Testepisode“ an" in form.text and f'name="parent" value="{node_id}"' in form.text
-        assert client.get("/new?parent=../../etc").text.count('name="parent"') == 0
+        assert f'value="Testepisode · {node_id}"' in form.text and "Anknüpfen an" in form.text
+        assert "· n" not in client.get("/new?parent=../../etc").text.split("parent-choices")[0].split("Anknüpfen an")[-1]
 
         response = client.post(f"/episodes/{first.id}/follow-ups/1", data={"csrf": csrf(client)})
         new_id = response.url.path.rsplit("/", 1)[1]

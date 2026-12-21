@@ -2,8 +2,10 @@
 
 A proposal becomes a *planned* node (no job yet) whose ``origin`` is the id of the job that proposed it,
 with its tags (missing ones are created as agent tags) and the episode options it will be produced with.
-Re-running a stage first removes the nodes of the same origin that are still planned, so a retry or a
-revision never leaves duplicates; nodes that were produced in the meantime stay.
+Re-running a stage first removes the nodes of the same origin that are still planned and untouched, so a
+retry or a revision never leaves duplicates; nodes that were produced in the meantime or that the user
+connected to other nodes stay (``remove_planned``), and a new node with the title of a removed one inherits
+its options and tags.
 """
 
 from __future__ import annotations
@@ -25,12 +27,55 @@ def clean_list(items, limit: int) -> list[str]:
     return [" ".join(str(i).split()) for i in items if str(i).strip()][:limit]
 
 
-def remove_planned(graph: GraphStore, origin: str) -> int:
-    """Delete the still-planned nodes proposed by ``origin``; returns how many."""
+def _title_key(title: str) -> str:
+    return " ".join(title.split()).casefold()
+
+
+class Replacement:
+    """The outcome of ``remove_planned``: ``kept`` planned nodes (the user worked on them), ``removed`` count,
+    and what to carry over from the removed nodes to new ones with the same title."""
+
+    def __init__(self, kept: list[dict], removed: list[dict]):
+        self.kept = kept
+        self.removed = removed
+        self._carry = {_title_key(n["title"]): n for n in removed}
+
+    def __int__(self) -> int:
+        return len(self.removed)
+
+    def carry_over(self, graph: GraphStore, node: dict) -> dict:
+        """Give the new ``node`` the options and the tags of the removed node with the same title."""
+        old = self._carry.pop(_title_key(node["title"]), None)
+        if old is None:
+            return node
+        if old["options"]:
+            node = graph.update_node(node["id"], options=old["options"])
+        extra = [t for t in old["tags"] if t not in node["tags"]]
+        if extra:
+            graph.tag_node(node["id"], extra)
+        return graph.get(node["id"])
+
+
+def remove_planned(graph: GraphStore, origin: str, base_id: str | None = None, dry_run: bool = False) -> Replacement:
+    """Delete the still-planned nodes proposed by ``origin`` that nobody has touched.
+
+    A planned node is **kept** when it has an edge the plan did not create (``created_by`` is not ``plan``),
+    a child outside the set being replaced, or a parent edge of a foreign creator to a node outside it.
+    Edges to ``base_id`` (the base of the plan/expansion) and plan edges to existing parents do not count.
+    The result lists the kept nodes and remembers options and tags of the removed ones (``carry_over``). ``dry_run`` only classifies."""
     planned = [n for n in graph.by_origin(origin) if not n["job_id"]]
+    ids = {n["id"] for n in planned}
+    kept, removed = [], []
     for node in planned:
-        graph.delete_node(node["id"])
-    return len(planned)
+        parents, children = graph.parents(node["id"]), graph.children(node["id"])
+        touched = any(e["created_by"] != "plan" for e in parents + children) \
+            or any(c["id"] not in ids for c in children) \
+            or any(p["id"] not in ids and p["id"] != base_id and p["created_by"] != "plan" for p in parents)
+        (kept if touched else removed).append(node)
+    if not dry_run:
+        for node in removed:
+            graph.delete_node(node["id"])
+    return Replacement(kept, removed)
 
 
 def tag_node(graph: GraphStore, node_id: str, names) -> list[str]:

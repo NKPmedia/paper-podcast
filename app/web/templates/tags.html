@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Tags · {{ settings.podcast_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Tags</h1>
+  <a class="button" href="/graph">Zum Graphen</a>
+</div>
+<section class="card">
+  <p class="hint">Tags ordnen die Folgen im Graphen. Claude kennt dieses Vokabular und benutzt es beim Verschlagworten neuer Folgen. Ein übergeordneter Tag umfasst im Filter auch alle Unter-Tags. Ein Tipp auf einen Tag zeigt die passenden Knoten im Graphen.</p>
+  {% if empty %}<p>Noch keine Tags. Sie entstehen, sobald Claude eine Folge verschlagwortet – oder du legst unten einen an.</p>{% endif %}
+  <ul class="tag-tree">
+    {% for t in tree %}
+    <li style="margin-left: {{ t.depth * 18 }}px">
+      <div class="tag-row">
+        <a class="chip tag-name" href="/graph?tag={{ t.name | urlencode }}">{{ t.name }}</a>
+        <span class="muted">{{ t.count }}{% if totals[t.id] != t.count %} ({{ totals[t.id] }} mit Unter-Tags){% endif %} Knoten</span>
+        {% if t.parent %}<span class="hint">unter {{ t.parent }}</span>{% endif %}
+      </div>
+      {% if t.description %}<p class="hint tag-desc">{{ t.description }}</p>{% endif %}
+      <details class="action-form tag-edit">
+        <summary>Bearbeiten</summary>
+        <form method="post" action="/tags/{{ t.id }}/edit">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <label>Name <input name="name" value="{{ t.name }}" maxlength="60" required></label>
+          <label>Beschreibung <textarea name="description" rows="2">{{ t.description }}</textarea></label>
+          <label>Liegt unter
+            <select name="parent">
+              <option value="">– oberste Ebene –</option>
+              {% for o in tree if o.id != t.id %}<option value="{{ o.name }}" {% if o.name == t.parent %}selected{% endif %}>{{ "– " * o.depth }}{{ o.name }}</option>{% endfor %}
+            </select>
+          </label>
+          <button class="primary">Speichern</button>
+        </form>
+        <form method="post" action="/tags/{{ t.id }}/merge" class="tag-merge" data-confirm="„{{ t.name }}“ in den gewählten Tag zusammenführen? Alle Folgen und Unter-Tags wandern dorthin, „{{ t.name }}“ verschwindet.">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <label>Zusammenführen mit
+            <select name="target" required>
+              <option value="">Tag wählen …</option>
+              {% for o in tree if o.id != t.id %}<option value="{{ o.name }}">{{ "– " * o.depth }}{{ o.name }}</option>{% endfor %}
+            </select>
+          </label>
+          <button>Zusammenführen</button>
+        </form>
+        <form method="post" action="/tags/{{ t.id }}/delete" data-confirm="Tag „{{ t.name }}“ löschen? Er wird von {{ t.count }} Folge(n) entfernt; Unter-Tags rücken eine Ebene hoch.">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button class="danger">Löschen</button>
+        </form>
+      </details>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+<section class="card">
+  <h2>Neuer Tag</h2>
+  <form method="post" action="/tags">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="row">
+      <label>Name <input name="name" maxlength="60" required></label>
+      <label>Liegt unter
+        <select name="parent"><option value="">– oberste Ebene –</option>{% for o in tree %}<option value="{{ o.name }}">{{ "– " * o.depth }}{{ o.name }}</option>{% endfor %}</select>
+      </label>
+    </div>
+    <label>Beschreibung <span class="hint">optional – hilft Claude bei der Wahl</span> <input name="description"></label>
+    <button class="primary">Anlegen</button>
+  </form>
+</section>
+{% endblock %}

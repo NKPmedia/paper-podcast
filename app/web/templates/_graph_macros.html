@@ -1,0 +1,227 @@
+{# Building blocks shared by the graph panel (_node_panel.html), the episode page and the job page.
+   Import with context (`{% import "_graph_macros.html" as g with context %}`): the forms need `csrf`.
+   `view` is what `node_view(node)` returns. Forms marked data-ajax are sent with fetch by static/nodes.js;
+   without JavaScript they are plain posts that redirect with a flash message. #}
+
+{% macro select(name, choices, selected, label) %}
+<label>{{ label }}
+  <select name="{{ name }}">{% for value, text in choices.items() %}<option value="{{ value }}" {% if value == selected %}selected{% endif %}>{{ text }}</option>{% endfor %}</select>
+</label>
+{% endmacro %}
+
+{# The episode options a node is made with. `sources`: show the source filter next to depth and length. #}
+{% macro option_fields(o, sources=False, depth_label="Recherche-Tiefe") %}
+<div class="row">
+  {{ select("research_depth", option_labels.depths, o.research_depth, depth_label) }}
+  {{ select("length", option_labels.lengths, o.length, "Länge") }}
+  {% if sources %}{{ select("source_filter", option_labels.source_filters, o.source_filter, "Quellen") }}{% endif %}
+</div>
+<details class="more-options">
+  <summary>Weitere Optionen</summary>
+  <div class="row">
+    {{ select("language", option_labels.languages, o.language, "Sprache") }}
+    {{ select("audience", option_labels.audiences, o.audience, "Vorwissen") }}
+  </div>
+  <div class="row">
+    {{ select("tts", option_labels.tts, o.tts, "Sprachausgabe") }}
+    {% if not sources %}{{ select("source_filter", option_labels.source_filters, o.source_filter, "Quellen") }}{% endif %}
+  </div>
+  <input type="hidden" name="handout" value="0">
+  <label class="check"><input type="checkbox" name="handout" value="1" {% if o.handout %}checked{% endif %}> Handout als PDF</label>
+</details>
+{% endmacro %}
+
+{% macro csrf_field(next="") %}
+<input type="hidden" name="csrf" value="{{ csrf }}">{% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+{% endmacro %}
+
+{% macro status_badge(status) %}<span class="badge {{ status }}">{{ node_status_labels.get(status, status) }}</span>{% endmacro %}
+
+{% macro option_summary(o) %}
+Recherche {{ option_labels.depths.get(o.get("research_depth"), "Normal") }} · {{ option_labels.lengths.get(o.get("length"), "Mittel (~12 min)") }}
+{% endmacro %}
+
+{# --- tags ------------------------------------------------------------------------------------------ #}
+
+{% macro tag_editor(view, next="") %}
+<div class="tag-editor">
+  <ul class="chips">
+    {% for t in view.tags %}
+    <li class="chip"><a href="/graph?tag={{ t | urlencode }}">{{ t }}</a>
+      <form method="post" action="/graph/nodes/{{ view.n.id }}/tags" data-ajax class="inline">
+        {{ csrf_field(next) }}<input type="hidden" name="action" value="remove"><input type="hidden" name="name" value="{{ t }}">
+        <button class="chip-x" aria-label="Tag {{ t }} entfernen" title="Tag entfernen">✕</button>
+      </form></li>
+    {% else %}
+    <li class="muted">Noch keine Tags.</li>
+    {% endfor %}
+  </ul>
+  <form method="post" action="/graph/nodes/{{ view.n.id }}/tags" data-ajax class="tag-add">
+    {{ csrf_field(next) }}<input type="hidden" name="action" value="add">
+    <input name="name" list="tag-choices-{{ view.n.id }}" placeholder="Tag hinzufügen …" maxlength="60" autocomplete="off" required aria-label="Tag hinzufügen">
+    <datalist id="tag-choices-{{ view.n.id }}">{% for t in view.all_tags %}{% if t not in view.tags %}<option value="{{ t }}">{% endif %}{% endfor %}</datalist>
+    <button>Hinzufügen</button>
+  </form>
+</div>
+{% endmacro %}
+
+{# --- edges ------------------------------------------------------------------------------------------ #}
+
+{% macro edge_remove(view, src, dst, next="") %}
+<form method="post" action="/graph/edges/remove" data-ajax class="inline">
+  {{ csrf_field(next) }}<input type="hidden" name="src" value="{{ src }}"><input type="hidden" name="dst" value="{{ dst }}"><input type="hidden" name="node" value="{{ view.n.id }}">
+  <button class="chip-x" aria-label="Verbindung entfernen" title="Verbindung entfernen" data-confirm="Verbindung wirklich entfernen?">✕</button>
+</form>
+{% endmacro %}
+
+{% macro edge_list(view, next="") %}
+{% if view.parents %}
+<p class="list-title">Dieser Knoten …</p>
+<ul class="edge-list">
+  {% for e in view.parents %}
+  <li><span class="edge-kind kind-{{ e.kind }}">{{ edge_labels[e.kind] }}</span> <a href="/graph?focus={{ e.id }}" data-node-link="{{ e.id }}">{{ e.title }}</a> {{ status_badge(e.status) }}
+    {{ edge_remove(view, e.id, view.n.id, next) }}
+    {% if e.why %}<br><span class="muted">{{ e.why }}</span>{% endif %}</li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% if view.children %}
+<p class="list-title">Darauf aufbauend</p>
+<ul class="edge-list">
+  {% for e in view.children %}
+  <li><a href="/graph?focus={{ e.id }}" data-node-link="{{ e.id }}">{{ e.title }}</a> {{ status_badge(e.status) }} <span class="edge-kind kind-{{ e.kind }}">{{ edge_labels[e.kind] }} diesen</span>
+    {{ edge_remove(view, view.n.id, e.id, next) }}
+    {% if e.why %}<br><span class="muted">{{ e.why }}</span>{% endif %}</li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% if not view.parents and not view.children %}<p class="hint">Noch mit keinem anderen Knoten verbunden.</p>{% endif %}
+{% endmacro %}
+
+{% macro edge_add(view, next="") %}
+<details class="action-form">
+  <summary>Verbindung hinzufügen</summary>
+  <form method="post" action="/graph/edges" data-ajax>
+    {{ csrf_field(next) }}<input type="hidden" name="node" value="{{ view.n.id }}">
+    <label>Anderer Knoten
+      <input name="other" list="node-choices-{{ view.n.id }}" placeholder="Titel eingeben und auswählen …" autocomplete="off" required>
+    </label>
+    <datalist id="node-choices-{{ view.n.id }}">{% for c in view.choices %}<option value="{{ c.label }}">{% endfor %}</datalist>
+    <div class="row">
+      <label>Richtung
+        <select name="direction">
+          <option value="parent">Dieser Knoten knüpft an den anderen an</option>
+          <option value="child">Der andere knüpft an diesen Knoten an</option>
+        </select>
+      </label>
+      <label>Art
+        <select name="kind">{% for value, text in edge_kinds.items() %}<option value="{{ value }}">{{ text }}</option>{% endfor %}</select>
+      </label>
+    </div>
+    <label>Warum? <span class="hint">optional, ein Satz</span> <input name="why" maxlength="300"></label>
+    <button>Verbindung speichern</button>
+  </form>
+</details>
+{% endmacro %}
+
+{# --- the node itself --------------------------------------------------------------------------------- #}
+
+{% macro description(view) %}
+{% set n = view.n %}
+{% if n.job_id %}
+  {% if view.mini %}<p>{{ view.mini }}</p>{% endif %}
+{% else %}
+  {% if n.goal %}<p>{{ n.goal }}</p>{% endif %}
+  {% if n.covers %}<ul class="covers">{% for c in n.covers %}<li>{{ c }}</li>{% endfor %}</ul>{% endif %}
+  {% if not n.goal and not n.covers %}<p class="hint">Thema: {{ n.topic }}</p>{% endif %}
+{% endif %}
+{% endmacro %}
+
+{% macro planned_form(view, next="") %}
+{% set n = view.n %}
+<form method="post" action="/graph/nodes/{{ n.id }}/options" data-ajax class="planned-options">
+  {{ csrf_field(next) }}
+  <label>Titel <input name="title" value="{{ n.title }}" maxlength="120" required></label>
+  <label>Thema <span class="hint">daraus entsteht die Folge</span> <textarea name="topic" rows="3" required>{{ n.topic }}</textarea></label>
+  <label>Ziel <textarea name="goal" rows="2">{{ n.goal }}</textarea></label>
+  {{ option_fields(view.form) }}
+  <button>Speichern</button>
+</form>
+{% endmacro %}
+
+{# Depth select + "Folge erstellen" for one planned node. #}
+{% macro create_form(node, o, next="") %}
+<form method="post" action="/graph/nodes/{{ node.id }}/create" class="create-form">
+  {{ csrf_field(next) }}
+  <label class="sr-only">Recherche-Tiefe für „{{ node.title }}“</label>
+  <select name="research_depth" aria-label="Recherche-Tiefe für {{ node.title }}">{% for value, text in option_labels.depths.items() %}<option value="{{ value }}" {% if value == (o or {}).get("research_depth", "medium") %}selected{% endif %}>Recherche: {{ text }}</option>{% endfor %}</select>
+  <button class="primary">Folge erstellen</button>
+</form>
+{% endmacro %}
+
+{% macro create_all_form(view, next="") %}
+{% set n = view.n %}
+{% if view.planned_count >= (2 if not n.job_id else 1) %}
+<form method="post" action="/graph/nodes/{{ n.id }}/create-all"
+      data-confirm="{{ view.planned_count }} geplante Folgen ab hier erstellen? Sie entstehen nacheinander (Eltern zuerst), jede mit ihrer eigenen Recherche-Tiefe – das dauert lange und verbraucht Kontingent.">
+  {{ csrf_field(next) }}
+  <button>Alle {{ view.planned_count }} geplanten ab hier erstellen</button>
+</form>
+{% endif %}
+{% endmacro %}
+
+{% macro remove_form(view, next="") %}
+<form method="post" action="/graph/nodes/{{ view.n.id }}/remove" data-confirm="„{{ view.n.title }}“ aus dem Graphen entfernen?">
+  {{ csrf_field(next) }}<button class="danger">Entfernen</button>
+</form>
+{% endmacro %}
+
+{% macro expand_form(view, mode) %}
+<details class="action-form">
+  <summary>{{ "Vertiefen" if mode == "deepen" else "Erweitern" }}</summary>
+  <p class="hint">{% if mode == "deepen" %}Claude schlägt speziellere Folgen zu den Unterthemen von „{{ view.n.title }}“ vor.{% else %}Claude schlägt Folgen zu Nachbarthemen von „{{ view.n.title }}“ vor.{% endif %} Das dauert meist 1–3 Minuten und läuft neben einer laufenden Folge.</p>
+  <form method="post" action="/graph/nodes/{{ view.n.id }}/expand">
+    {{ csrf_field() }}<input type="hidden" name="mode" value="{{ mode }}">
+    <label>Hinweis <span class="hint">optional</span> <input name="hint" maxlength="1000" placeholder="z.B. mehr zu Anwendungen"></label>
+    <label>Anzahl
+      <select name="count">{% for c in count_choices.expand %}<option value="{{ c }}">{{ "Claude entscheidet" if c == 0 else c }}</option>{% endfor %}</select>
+    </label>
+    <p class="hint">Optionen für die neuen, geplanten Folgen:</p>
+    {{ option_fields(view.form, depth_label="Recherche-Tiefe") }}
+    <button class="primary">Vorschläge holen</button>
+  </form>
+</details>
+{% endmacro %}
+
+{# `view` is None for "Neues Gebiet planen" (no base node). #}
+{% macro plan_form(view=None, open=False) %}
+<details class="action-form" {% if open %}open{% endif %}>
+  <summary>{{ "Reihe ab hier planen" if view else "Neues Gebiet planen" }}</summary>
+  <p class="hint">Claude recherchiert gründlich (meist 15–30 Minuten) und plant ein Netz aus Folgen mit Verbindungen; sie erscheinen als geplante Knoten, die du anpassen und einzeln oder alle zusammen erstellen kannst.</p>
+  <form method="post" action="{{ '/graph/nodes/' ~ view.n.id ~ '/plan' if view else '/graph/plan' }}">
+    {{ csrf_field() }}
+    <label>{{ "Ziel der Reihe" if view else "Gebiet oder Ziel" }}
+      <textarea name="goal" rows="3" maxlength="3000" required placeholder="z.B. Wie funktionieren Festkörperbatterien – von den Materialien bis zur Serienreife?">{{ view.n.title if view else "" }}</textarea>
+    </label>
+    <label>Anzahl der Folgen
+      <select name="count">{% for c in count_choices.plan %}<option value="{{ c }}">{{ "Claude entscheidet" if c == 0 else c }}</option>{% endfor %}</select>
+    </label>
+    <p class="hint">Optionen für die geplanten Folgen:</p>
+    {{ option_fields(view.form if view else form_defaults(None), sources=True) }}
+    <button class="primary">Planen</button>
+  </form>
+</details>
+{% endmacro %}
+
+{% macro job_lines(view) %}
+{% for j in view.jobs %}
+<p class="job-line" data-job-line>⏳ <strong>{{ j.label }}</strong> {{ "wartet" if j.status == "queued" else "läuft" }}{% if j.message %} – {{ j.message }}{% endif %} <a href="/episodes/{{ j.id }}">Auftrag ansehen</a></p>
+{% endfor %}
+{% endmacro %}
+
+{# The three big actions of every node. #}
+{% macro expand_actions(view) %}
+{{ expand_form(view, "deepen") }}
+{{ expand_form(view, "broaden") }}
+{{ plan_form(view) }}
+{% endmacro %}

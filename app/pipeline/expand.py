@@ -10,7 +10,11 @@ code then creates them as planned nodes (``origin`` = this job, ``options`` = ``
 edges from the base node (``created_by="plan"``) and their tags. The result is ``expand.json``::
 
     {"node_id", "mode", "hint", "rationale", "nodes": [{"node_id", "title", "topic", "goal", "covers", "why",
-     "kind", "tags"}]}
+     "kind", "tags"}], "kept": [{"node_id", "title"}]}
+
+A retry removes the proposals of the earlier attempt that are still planned and untouched; ones the user connected
+to other nodes are kept (``kept``, shown to Claude as existing children of the base node), and a new proposal with
+the title of a removed one inherits its options and tags.
 
 Quick lane: the worker runs expand jobs separately from episodes, so they never wait behind one.
 """
@@ -82,12 +86,12 @@ async def run(ctx) -> None:
     mode, count = request["mode"], int(request.get("count") or 0)
     options = options_from_dict(request.get("episode_options"))
     origin = ctx.job_dir.name
-    proposals.remove_planned(graph, origin)  # a retry starts over
+    replacement = proposals.remove_planned(graph, origin, base["id"])  # a retry starts over; touched nodes stay
     base_info = proposals.describe(ctx.settings, graph, base)
     prompt = render_stage(
         "expand", mode=mode, hint=request.get("hint", ""), count=count,
         min_nodes=MIN_EXPANDED, max_nodes=MAX_EXPANDED, minutes=options.length.minutes, audience=options.audience.value,
-        base=base_info, library=proposals.catalog(ctx.settings, graph, exclude={base["id"]}),
+        base=base_info, library=proposals.catalog(ctx.settings, graph, exclude={base["id"]} | {n["id"] for n in replacement.kept}),
         tag_tree=tag_tree_text(graph), searches=MAX_SEARCHES, language_name=options.language.english_name,
     )
     model = ctx.settings.research_main_model
@@ -120,7 +124,7 @@ async def run(ctx) -> None:
     node_options = option_dict(options)
     created = []
     for proposal in expansion.nodes:
-        node = proposals.add_planned(graph, origin, proposal, node_options)
+        node = replacement.carry_over(graph, proposals.add_planned(graph, origin, proposal, node_options))
         kind = proposal.kind or DEFAULT_KIND[mode]
         proposals.connect(graph, base["id"], node["id"], kind, proposal.why)
         created.append({
@@ -129,7 +133,8 @@ async def run(ctx) -> None:
             "tags": graph.node_tags(node["id"]),
         })
     data = {"node_id": base["id"], "mode": mode, "hint": request.get("hint", ""),
-            "rationale": expansion.rationale.strip(), "nodes": created}
+            "rationale": expansion.rationale.strip(), "nodes": created,
+            "kept": [{"node_id": n["id"], "title": n["title"]} for n in replacement.kept]}
     ctx.path(RESULT_FILE).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     ctx.log.write("expand", stage=NAME, node=base["id"], mode=mode, created=len(created))
     await ctx.set_title(f"{MODE_LABELS[mode]}: {base['title']}")

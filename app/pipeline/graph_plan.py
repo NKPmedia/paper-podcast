@@ -119,11 +119,13 @@ async def run(ctx) -> None:
         raise PodcastError("Der Knoten, ab dem geplant werden sollte, existiert nicht mehr (er wurde gelöscht). "
                            "Starte die Planung an einem anderen Knoten oder als neues Gebiet.")
     origin = ctx.job_dir.name
-    revisions = pending_revisions(ctx.job_dir)
+    shown = [r for r in request.get("revisions", []) if not r.get("applied")]  # all pending ones are shown
+    revisions = [r["instruction"] for r in shown]
     revising = bool(revisions) and ctx.path(RESULT_FILE).exists()
     mine = graph.by_origin(origin)
-    fixed = [n for n in mine if n["job_id"]]
-    replaced = [n for n in mine if not n["job_id"]]
+    replacement = proposals.remove_planned(graph, origin, base["id"] if base else None, dry_run=True)
+    fixed = [n for n in mine if n["job_id"]] + replacement.kept  # produced or touched: stay as they are
+    replaced = replacement.removed
     options = options_from_dict(request.get("episode_options"))
     count = int(request.get("count") or 0)
     sources = [Source(**s) for s in json.loads(ctx.path("sources.json").read_text(encoding="utf-8"))]
@@ -141,7 +143,8 @@ async def run(ctx) -> None:
         existing=[{"id": n["id"], "title": n["title"], "status": n["status"], "goal": n["goal"]} for n in fixed],
         current=[{"title": n["title"], "goal": n["goal"]} for n in replaced] if revising else [],
         history=[r["instruction"] for r in request.get("revisions", []) if r.get("applied")],
-        revisions=revisions if revising else [], searches=MAX_SEARCHES,
+        revisions=revisions if revising else [], wishes=revisions if not revising else [],
+        searches=MAX_SEARCHES,
         language_name=ctx.request.options.language.english_name,
     )
     model = ctx.settings.research_main_model
@@ -172,11 +175,11 @@ async def run(ctx) -> None:
             "Mit „Fortsetzen“ erneut versuchen.", "\n".join(found))
 
     data = _clean(plan_result)
-    proposals.remove_planned(graph, origin)  # the nodes still planned are replaced; produced ones stay
+    replacement = proposals.remove_planned(graph, origin, base["id"] if base else None)  # replaced; produced/touched ones stay
     node_options = option_dict(options)
     ids: list[str | None] = [base["id"] if base else None]  # index 0 = the base node
     for part_data, part in zip(data["parts"], plan_result.parts):
-        node = proposals.add_planned(graph, origin, part, node_options)
+        node = replacement.carry_over(graph, proposals.add_planned(graph, origin, part, node_options))
         parents = [ids[b] for b in part_data["builds_on"]] + part_data["links"]
         if not parents and base:
             parents = [base["id"]]
@@ -189,8 +192,11 @@ async def run(ctx) -> None:
     data["base_node_id"] = base["id"] if base else None
     data["fixed"] = [{"node_id": n["id"], "title": n["title"], "status": n["status"]} for n in fixed]
     ctx.path(RESULT_FILE).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    request = load_request(ctx.job_dir)  # revisions added while Claude worked stay pending
     for revision in request.get("revisions", []):
-        revision["applied"] = True
+        if not revision.get("applied") and any(revision.get("instruction") == s["instruction"]
+                                               and revision.get("at") == s.get("at") for s in shown):
+            revision["applied"] = True
     request["planned_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     save_request(ctx.job_dir, request)
     ctx.log.write("graph_plan", stage=NAME, parts=len(data["parts"]), fixed=len(fixed), revision=revising,

@@ -1,10 +1,11 @@
 {% extends "base.html" %}
 {% block title %}{{ job.display_title }} · {{ settings.podcast_name }}{% endblock %}
+{% block head %}<script src="/static/nodes.js" defer></script>{% endblock %}
 {% block content %}
 <section class="card" data-episode-status="/episodes/{{ job.id }}/status.json" data-status="{{ job.status }}">
-  <p class="muted"><a href="/graph{% if base %}?focus={{ base.id }}{% endif %}">← Graph</a></p>
+  <p class="muted"><a href="/graph{% if base %}?focus={{ base.id }}{% endif %}">← Graph</a>{% if base %} · Ausgangsknoten: <a href="{% if base.job_id %}/episodes/{{ base.job_id }}{% else %}/graph?focus={{ base.id }}{% endif %}">{{ base.title }}</a>{% endif %}</p>
   <h1>{{ job.display_title }}</h1>
-  <p class="muted">{% if job.kind == "plan" %}Ziel: {{ job.topic }}{% elif base %}Ausgangsknoten: {{ base.title }}{% endif %}</p>
+  {% if job.kind == "plan" %}<p class="muted">Ziel: {{ job.topic }}</p>{% endif %}
   <p class="meta">
     <span class="badge {{ job.status }}" data-field="status">{{ status_labels[job.status] }}</span>
     {{ kind_label }}{% if job.message and not job.active %} · {{ job.message }}{% endif %} · {{ job.created_at | time }}
@@ -38,33 +39,50 @@
 </section>
 
 {% if result %}
+{% import "_graph_macros.html" as g with context %}
+{% set planned_left = items | selectattr("node") | selectattr("node.status", "equalto", "planned") | list %}
 <section class="card">
   {% if job.kind == "plan" %}
   <h2>{{ result.title }}</h2>
   <p>{{ result.arc }}</p>
   {% if result.changes %}<p><strong>Geändert:</strong> {{ result.changes }}</p>{% endif %}
   <p class="muted">{{ result.rationale }}</p>
-  <h3>Geplante Folgen ({{ items | length }})</h3>
   {% else %}
-  <h2>{{ result.nodes | length }} Vorschläge{% if base %} für „{{ base.title }}“{% endif %}</h2>
+  <h2>{{ items | length }} Vorschläge{% if base %} für „{{ base.title }}“{% endif %}</h2>
   <p>{{ result.rationale }}</p>
   {% endif %}
-  <ol class="follow-ups">
+  <div class="actions">
+    {% if base %}<a class="button" href="/graph?focus={{ base.id }}">Im Graphen zeigen</a>{% elif items and items[0].node %}<a class="button" href="/graph?focus={{ items[0].node.id }}">Im Graphen zeigen</a>{% endif %}
+    {% if planned_left | length > 1 %}
+    <form method="post" action="/episodes/{{ job.id }}/create-all"
+          data-confirm="{{ planned_left | length }} geplante Folgen erstellen? Sie entstehen nacheinander (Eltern zuerst), jede mit ihrer eigenen Recherche-Tiefe – das dauert lange und verbraucht Kontingent.">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary">Alle {{ planned_left | length }} erstellen</button>
+    </form>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card">
+  <h2>{{ "Geplante Folgen" if job.kind == "plan" else "Vorgeschlagene Folgen" }} ({{ items | length }})</h2>
+  <ol class="follow-ups proposals">
     {% for item in items %}
+    {% set node = item.node %}
     <li>
-      {% if item.node and item.node.job_id %}<a href="/episodes/{{ item.node.job_id }}"><strong>{{ item.node.title }}</strong></a>{% elif item.node %}<a href="/graph?focus={{ item.node.id }}"><strong>{{ item.node.title }}</strong></a>{% else %}<strong>{{ item.title }}</strong>{% endif %}
-      {% if item.node %}<span class="badge {{ item.node.status }}">{{ status_labels.get(item.node.status, "geplant") }}</span>{% else %}<span class="badge">entfernt</span>{% endif %}
-      {% if item.kind %}<span class="badge">{{ edge_labels[item.kind] }}</span>{% endif %}
-      {% if item.node and item.node.status == "planned" and item.node.options %}<span class="badge">Recherche {{ depths.get(item.node.options.get("research_depth"), "Normal") }}</span>{% endif %}
-      <br><span class="muted">{{ item.goal }}</span>
-      {% if item.why %}<br><span class="muted">{{ item.why }}</span>{% endif %}
-      {% if item.tags %}<br>{% for t in item.tags %}<span class="badge">{{ t }}</span> {% endfor %}{% endif %}
+      {% if node and node.job_id %}<a href="/episodes/{{ node.job_id }}"><strong>{{ node.title }}</strong></a>{% elif node %}<a href="/graph?focus={{ node.id }}"><strong>{{ node.title }}</strong></a>{% else %}<strong>{{ item.title }}</strong>{% endif %}
+      {% if node %}{{ g.status_badge(node.status) }}{% else %}<span class="badge">entfernt</span>{% endif %}
+      {% if item.kind %}<span class="edge-kind kind-{{ item.kind }}">{{ edge_labels[item.kind] }}</span>{% endif %}
+      {% if node and node.status == "planned" %}<span class="badge">{{ g.option_summary(node.options) }}</span>{% endif %}
+      <br><span>{{ item.goal }}</span>
+      {% if item.covers %}<ul class="covers">{% for c in item.covers %}<li>{{ c }}</li>{% endfor %}</ul>{% endif %}
+      {% if item.why %}<span class="muted">{{ item.why }}</span><br>{% endif %}
+      {% if node and node.tags %}<ul class="chips">{% for t in node.tags %}<li class="chip"><a href="/graph?tag={{ t | urlencode }}">{{ t }}</a></li>{% endfor %}</ul>{% elif item.tags %}<ul class="chips">{% for t in item.tags %}<li class="chip">{{ t }}</li>{% endfor %}</ul>{% endif %}
+      {% if node and node.status == "planned" %}{{ g.create_form(node, node.options, "/episodes/" ~ job.id) }}{% endif %}
     </li>
     {% endfor %}
   </ol>
   {% if result.fixed %}
   <h3>Schon produziert</h3>
-  <ul>{% for f in result.fixed %}<li>{{ f.title }} <span class="badge">{{ status_labels.get(f.status, f.status) }}</span></li>{% endfor %}</ul>
+  <ul>{% for f in result.fixed %}<li><a href="/graph?focus={{ f.node_id }}">{{ f.title }}</a> {{ g.status_badge(f.status) }}</li>{% endfor %}</ul>
   {% endif %}
 </section>
 
@@ -75,7 +93,7 @@
   <form method="post" action="/episodes/{{ job.id }}/revise">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label for="instruction" class="sr-only">Änderungswunsch</label>
-    <textarea name="instruction" id="instruction" rows="3" maxlength="3000" required></textarea>
+    <textarea name="instruction" id="instruction" rows="3" maxlength="3000" required placeholder="z.B. „Die dritte Folge zu Grenzflächen zuerst, und eine zusätzliche zu Recycling.“"></textarea>
     <div class="actions"><button class="primary">Planung anpassen</button></div>
   </form>
 </section>

@@ -246,40 +246,57 @@ testable and resumable.
 - The plan and script prompts list the earlier episodes (mini summaries). The script
   stage copies the long summaries to `library/<id>.md`; Claude reads only the ones it
   refers to and lists them in the script's `episode_references` (validated IDs).
-- A follow-up episode (`options.follows`) gets its parent's long summary in full and
-  opens with a short callback instead of repeating the basics.
-- The web UI shows the suggestions ("Folge erstellen" with the same options, or
-  "Anpassen" to prefill the form) and the links in both directions.
+- The web UI shows the suggestions ("Starten" with the same options and this episode as
+  `builds_on` parent, or "Als geplant übernehmen" as a planned child node).
+- Since the knowledge graph (below), the stage also **tags** the episode and **links**
+  it to related nodes through custom tools, and turns `episode_references` into
+  `mentions` edges.
 - Non-fatal: if this step fails, the episode is still done; "ab Verknüpfung neu
   erzeugen" (also for older episodes) runs only this step.
 
-### Prior knowledge and series
+### Prior knowledge
 - `options.audience`: `regular` (default; the listener knows the earlier episodes, so
   concepts explained there are refreshed in a sentence or two with a callback to the
   old analogy, and the time goes into depth) or `newcomer` (everything explained,
   earlier episodes only as pointers). The library lines carry each episode's key
   concepts so the script can tell what was explained already.
-- Series (`<data>/series.json`, page "Reihen"): title, common thread (arc) and the
-  ordered parts. Part n gets the arc, the earlier parts' mini summaries and the
-  previous part's reference summary, opens with a short "previously on", and ends
-  with a teaser. The first follow-up suggestion of a part is the next part, and
-  "Folge erstellen" on a part continues the series.
 
-### Series planning
-- "Reihe von Claude planen lassen" (page Reihen) starts a job of kind `series_plan`
-  in the same queue as episodes (so never two big Claude jobs at once): the normal
-  research stage at depth `deep`, with a hint that it maps a whole field, then the
-  stage `series_plan` → `series_plan.json` and the plan stored in the series.
-- The plan: title, arc, rationale and the open parts, each with title, topic (the
-  request its own research starts from), goal, covered points, `builds_on` and
-  sources. Existing parts of the series stay fixed; the planner plans what follows.
-- "Planung anpassen" stores the listener's instruction in
-  `series_plan_request.json` and re-runs only `series_plan` (research reused); the
-  prompt shows the current plan and earlier change requests.
-- "Folge erstellen" / "Alle geplanten Folgen erstellen" turn planned parts into
-  episodes of the series. Their plan and script prompts get the part's goal and
-  points, and the later planned parts (not to be covered in depth here; the teaser
-  points to the next one).
+### Knowledge graph (replaces series)
+Series and follow-ups were merged into one graph of all episodes. The first start of
+this version wipes all pre-graph episodes, jobs and `series.json` once
+(`graph.wipe_legacy_data`, marker `<data>/.graph-v1`).
+
+- **Store** (`app/graph.py`, tables in the job database): `graph_nodes` (an episode job,
+  or a planned episode with topic, goal, covers, sources and its own episode
+  `options`, e.g. the research depth), `graph_edges` (directed `src → dst`, one per
+  pair, kind `builds_on` | `deepens` | `broadens` | `mentions` with a reason; the
+  structural kinds stay acyclic), `graph_tags` (unique case-insensitively, optional
+  parent tag) and `graph_node_tags`.
+- **Custom tools** (`app/claude.py` `ToolSpec`, served in-process as the MCP server
+  `podcast`; `app/graph_tools.py`): read tools (search, node, neighbours, research
+  notes, tag tree) for the research plan, reading, script, memory, expansion and
+  planning calls; tag tools (create, tag/untag, rename, move, describe, merge; no
+  delete) for memory, expansion and planning; link tools for the memory stage.
+- **Neighbour knowledge** (`app/graph_context.py`): parents in full (reference summary,
+  key concepts, tags, and their `research.md` and `papers/` copied to
+  `neighbors/<node>/`, at most 4), siblings and finished children in one line,
+  planned children (not pre-empted; teaser), the node's own planned goal. The script
+  opens with a recap of the parents when there are any.
+- **Expansion** (job kind `expand`, stage `expand`): "Vertiefen"/"Erweitern" propose
+  3–5 planned nodes from the memory and at most 3 searches. It runs in a second
+  worker lane, so it never waits behind an episode. `claude_max_parallel` caps the
+  Claude Code processes of both lanes together.
+- **Planning** (job kind `plan`, stages `research` → `graph_plan`): the former series
+  planning, from a base node or for a new field. Deep overview research, then parts
+  with `builds_on` indices (0 = base node), optional links to existing nodes, kind
+  and tags. "Planung anpassen" re-runs only `graph_plan` and replaces the plan's
+  still-planned nodes; produced ones stay fixed.
+- **Producing** planned nodes: one at a time, or a node with all its planned
+  descendants, parents first; each with its own options, which can be changed per
+  node and once more when producing it.
+- **Web**: `/graph` (Cytoscape.js + dagre, vendored; tag filter, search, focus mode,
+  node panel with all actions), `/tags`, the episode page's graph section, and "Anknüpfen
+  an" on the new-episode form.
 
 ### Source restrictions and overview mode
 - `options.source_filter`: `all`, `peer_reviewed` (journal or conference, accepted
@@ -289,11 +306,9 @@ testable and resumable.
   `paper-research` skill, `reference/venues.md`); our code drops every candidate
   that does not qualify before the selection and logs what it dropped. If none is
   left, the research stops with a clear message.
-- `options.research_mode = "overview"` (always for series planning): recent reviews
+- `options.research_mode = "overview"` (always for planning jobs): recent reviews
   and surveys first. The plan always has a review scout, and a recent review (≤ 4
   years) is put first in the reading order if the selection missed it.
-- The series page draws the learning path (`builds_on`) as an SVG tree, open when
-  it branches, collapsed when it is a plain chain.
 
 ### Robustness
 - Claude failures are classified; transient ones (rate limit, overload, network,

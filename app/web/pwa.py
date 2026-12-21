@@ -100,6 +100,7 @@ def manifest(settings, cover: Path) -> dict:
         "icons": [icon("icon-192"), icon("icon-512"), icon("maskable-512", "maskable")],
         "shortcuts": [
             {"name": "Neue Episode", "url": "/new", "icons": [icon("icon-192")]},
+            {"name": "Graph", "url": "/graph", "icons": [icon("icon-192")]},
         ],
         # Android: "share" a link or text from another app to start an episode about it.
         "share_target": {"action": "/share", "method": "GET",
@@ -110,14 +111,14 @@ def manifest(settings, cover: Path) -> dict:
 @lru_cache(maxsize=1)
 def _static_version(static_dir: str, stamp: tuple) -> str:
     digest = hashlib.sha256()
-    for path in sorted(Path(static_dir).glob("*")):
+    for path in sorted(p for p in Path(static_dir).rglob("*") if p.is_file()):
         digest.update(path.name.encode() + path.read_bytes())
     return digest.hexdigest()[:12]
 
 
 def static_version(static_dir: Path) -> str:
     """Changes whenever a static file changes, so the service worker refreshes its cache."""
-    stamp = tuple((p.name, p.stat().st_mtime_ns) for p in sorted(static_dir.glob("*")))
+    stamp = tuple((p.name, p.stat().st_mtime_ns) for p in sorted(static_dir.rglob("*")) if p.is_file())
     return _static_version(str(static_dir), stamp)
 
 
