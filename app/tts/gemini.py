@@ -20,7 +20,7 @@ import httpx
 from app.config import Settings
 from app.errors import PodcastError
 from app.models import Script
-from app.tts import Clip
+from app.tts import Clip, TTSProgress, emit, synthesize
 from app.tts.edge import clean_text
 
 log = logging.getLogger(__name__)
@@ -133,14 +133,17 @@ class GeminiTTS:
                            f"Gemini TTS failed ({self.settings.gemini_tts_model}): {error}")
 
 
-    async def synthesize(self, script: Script, out_dir: Path) -> list[Clip]:
+    async def synthesize(self, script: Script, out_dir: Path, progress: TTSProgress | None = None) -> list[Clip]:
         out_dir.mkdir(parents=True, exist_ok=True)
         client = self.client or httpx.AsyncClient(timeout=300)
         clips: list[Clip] = []
         try:
             for ci, chapter in enumerate(script.chapters):
                 lines = [(line.speaker, clean_text(line.text)) for line in chapter.lines if clean_text(line.text)]
-                for pi, chunk in enumerate(chunk_lines(lines)):
+                chunks = chunk_lines(lines)
+                for pi, chunk in enumerate(chunks):
+                    await emit(progress, f"Kapitel {ci + 1} von {len(script.chapters)}"
+                               + (f", Abschnitt {pi + 1} von {len(chunks)}" if len(chunks) > 1 else ""))
                     path = out_dir / f"g_c{ci:02d}_p{pi:02d}.wav"
                     if not path.exists():  # finished chunks are kept when a job resumes
                         pcm, rate = await self._request(client, self._body(chunk))
@@ -175,7 +178,7 @@ class FallbackTTS:
         self.name = primary.name
         self.note = ""
 
-    async def synthesize(self, script: Script, out_dir: Path) -> list[Clip]:
+    async def synthesize(self, script: Script, out_dir: Path, progress: TTSProgress | None = None) -> list[Clip]:
         out_dir.mkdir(parents=True, exist_ok=True)
         marker = out_dir / self.MARKER
         engines = [self.primary, self.fallback]
@@ -189,8 +192,10 @@ class FallbackTTS:
                     if clip.name != self.MARKER:
                         clip.unlink()
                 marker.write_text(engine.name, encoding="utf-8")
+                await emit(progress, f"{errors[-1][0].capitalize()} ist ausgefallen – {engine.name.capitalize()} "
+                                     "übernimmt und spricht alles neu")
             try:
-                clips = await engine.synthesize(script, out_dir)
+                clips = await synthesize(engine, script, out_dir, progress)
             except Exception as exc:
                 log.warning("%s failed (%s)", engine.name, exc)
                 errors.append((engine.name, exc))

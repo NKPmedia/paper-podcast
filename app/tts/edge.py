@@ -11,7 +11,7 @@ from pathlib import Path
 from app.config import Settings
 from app.errors import PodcastError
 from app.models import Script
-from app.tts import Clip
+from app.tts import Clip, TTSProgress, emit
 
 log = logging.getLogger(__name__)
 
@@ -107,15 +107,19 @@ class EdgeTTS:
                 log.warning("Edge TTS %s failed (%s), retry in %.0fs", path.name, exc, delay)
                 await asyncio.sleep(delay)
 
-    async def synthesize(self, script: Script, out_dir: Path) -> list[Clip]:
+    async def synthesize(self, script: Script, out_dir: Path, progress: TTSProgress | None = None) -> list[Clip]:
         out_dir.mkdir(parents=True, exist_ok=True)
         semaphore = asyncio.Semaphore(self.settings.edge_concurrency)
         clips: list[Clip] = []
         jobs = []
+        finished = 0  # lines with a clip, counted as they finish (they run in parallel)
 
         async def one(text: str, voice: str, style: str, path: Path):
+            nonlocal finished
             async with semaphore:
                 await self._synthesize_line(text, voice, style, path)
+            finished += 1
+            await emit(progress, f"Zeile {finished} von {len(clips)}")
 
         for ci, li, line in script.iter_lines():
             path = out_dir / f"c{ci:02d}_l{li:03d}_{line.speaker}.mp3"
@@ -125,6 +129,8 @@ class EdgeTTS:
                 jobs.append(one(text, self.voices[line.speaker], line.style, path))
             elif not text:
                 clips.pop()
+        finished = sum(1 for c in clips if c.path.exists())  # kept from an earlier run
+        await emit(progress, f"Zeile {finished} von {len(clips)}")
         tasks = [asyncio.ensure_future(job) for job in jobs]
         try:
             await asyncio.gather(*tasks)

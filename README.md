@@ -140,6 +140,14 @@ finished audio as `episode.mp3`.
 - **Einstellungen → Claude → Parallele Claude-Aufrufe** caps the Claude Code
   processes of both lanes together.
 - After a restart, an interrupted job continues from its last finished step.
+- **Live progress:** every running job shows "Schritt x von y" (only the stages it
+  really runs), a concrete message ("Lade Paper 3 von 7", "Skript, Versuch 2 von 3: zu
+  kurz …", "Sprachausgabe: Zeile 45 von 210"), what Claude is doing right now
+  ("sucht im Web: …", "liest papers/x.md", "Runde 7") and the elapsed time of the
+  step and the job. Waiting jobs show their place in their lane ("Wartet – Platz 2,
+  vor dir läuft …"). The episode page, the job page, the list and the graph page
+  update live; `/episodes/<id>/status.json` and `/jobs.json` carry the same data.
+  The CLI (`app.cli new` / `resume`) prints the activity lines as well.
 
 **Security:**
 - One password, stored as a scrypt hash.

@@ -8,6 +8,7 @@
     {% if view.options %}<span class="badge">{{ g.option_summary(view.options) }}</span>{% endif %}
   </p>
   {{ g.job_lines(view) }}
+  {% if n.job_id %}<p class="job-line" data-live-job="{{ n.job_id }}" hidden><span class="live-text" data-live-text></span></p>{% endif %}
   <p class="panel-links">
     {% if n.job_id %}<a class="button primary" href="/episodes/{{ n.job_id }}">Zur Folge</a>{% endif %}
     <a class="button" href="/graph?focus={{ n.id }}" data-focus-node="{{ n.id }}">Nur Umgebung zeigen</a>

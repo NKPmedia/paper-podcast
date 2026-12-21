@@ -177,6 +177,8 @@ class ClaudeCall:
     label: str = ""  # names the call in error messages, e.g. "Scout „Kritik“" or "Skript"
     retry: bool = True  # retry transient failures after a pause (off for quick checks)
     custom_tools: list[ToolSpec] = field(default_factory=list)  # served as mcp__podcast__<name>
+    # Gets a short German line for what Claude does right now (sync or async). Errors in it are ignored.
+    on_activity: Callable[[str], Awaitable[None] | None] | None = None
 
 
 @dataclass
@@ -194,6 +196,82 @@ class ClaudeResult:
 
 class ClaudeRunner(Protocol):
     async def run(self, call: ClaudeCall) -> ClaudeResult: ...
+
+
+def _quote(text: Any, limit: int = 70) -> str:
+    text = " ".join(str(text or "").split())
+    return f"„{text[:limit].rstrip()}{'…' if len(text) > limit else ''}“"
+
+
+def _relative(path: str, cwd: Path) -> str:
+    try:
+        return str(Path(path).relative_to(cwd))
+    except ValueError:
+        return path
+
+
+def _graph_activity(name: str, args: dict) -> str:
+    """A line for one of the graph tools (``graph_*``, tags, links); Claude calls them with ``node_id`` etc."""
+    query = args.get("query") or args.get("tag") or args.get("name") or ""
+    lines = {
+        "graph_search": f"sucht im Graphen nach {_quote(query)}" if query else "durchsucht den Graphen",
+        "graph_node": "schaut im Graphen einen Knoten an",
+        "graph_neighbors": "schaut im Graphen nach den Nachbarn eines Knotens",
+        "graph_research": "liest die Recherche einer früheren Folge",
+        "list_tags": "schaut sich die Tags an",
+        "create_tag": f"legt den Tag {_quote(args.get('name'))} an",
+        "tag_node": f"vergibt Tags {_quote(', '.join(map(str, args.get('tags') or [])))}"
+        if args.get("tags") else "vergibt Tags",
+        "untag_node": "entfernt Tags",
+        "rename_tag": f"benennt den Tag {_quote(args.get('name'))} um",
+        "set_tag_parent": f"ordnet den Tag {_quote(args.get('name'))} ein",
+        "describe_tag": f"beschreibt den Tag {_quote(args.get('name'))}",
+        "merge_tags": "führt Tags zusammen",
+        "link_nodes": "verknüpft die Folge mit einem verwandten Knoten",
+        "unlink_nodes": "löst eine Verknüpfung",
+    }
+    return lines.get(name, f"nutzt das Werkzeug {name}")
+
+
+def describe_tool(name: str, args: dict | None, cwd: Path | None = None) -> str:
+    """A short German line for one tool use of Claude, e.g. „sucht im Web: „…““."""
+    args = args if isinstance(args, dict) else {}
+    prefix = f"mcp__{TOOL_SERVER}__"
+    if name.startswith(prefix):
+        return _graph_activity(name[len(prefix):], args)
+    if name == "WebSearch":
+        return f"sucht im Web: {_quote(args.get('query'))}"
+    if name == "WebFetch":
+        url = str(args.get("url", ""))
+        host = re.sub(r"^https?://(www\.)?", "", url).split("/")[0]
+        return f"öffnet {host or 'eine Webseite'}"
+    if name == "Read":
+        path = _relative(str(args.get("file_path", "")), cwd) if cwd else str(args.get("file_path", ""))
+        offset = args.get("offset")
+        return f"liest {path or 'eine Datei'}" + (f" (ab Zeile {offset})" if offset else "")
+    if name in ("Grep", "Glob"):
+        return f"durchsucht {_quote(args.get('pattern'))}"
+    if name == "Skill":
+        return f"nutzt Skill {args.get('skill', '')}".strip()
+    if name in ("Write", "Edit"):
+        return "schreibt eine Datei"
+    if name == "Bash":
+        return "führt einen Befehl aus"
+    if name == "StructuredOutput":
+        return "schreibt die Antwort"
+    return f"nutzt {name}"
+
+
+async def emit_activity(callback: Callable[[str], Awaitable[None] | None] | None, text: str) -> None:
+    """Call an activity callback (sync or async); whatever it raises must never break a Claude call."""
+    if callback is None:
+        return
+    try:
+        maybe = callback(text)
+        if inspect.isawaitable(maybe):
+            await maybe
+    except Exception:
+        log.warning("activity callback failed", exc_info=True)
 
 
 def scrubbed_env() -> dict[str, str]:
@@ -318,9 +396,16 @@ class AgentSDKRunner:
         skills_used: list[str] = []
         tools_used: list[str] = []
         prefix = f"mcp__{TOOL_SERVER}__"
+        turn = 0
+        await emit_activity(call.on_activity, "Claude denkt nach …")
         try:
             async for message in query(prompt=call.prompt, options=options):
                 if isinstance(message, AssistantMessage):
+                    turn += 1
+                    uses = [b for b in message.content if isinstance(b, ToolUseBlock)]
+                    for block in uses or [None]:
+                        line = describe_tool(block.name, block.input, call.cwd) if block else "denkt nach …"
+                        await emit_activity(call.on_activity, f"Runde {turn}: {line}")
                     for block in message.content:
                         if isinstance(block, ToolUseBlock):
                             log.info("claude tool: %s %s", block.name, _short(block.input))

@@ -139,7 +139,8 @@ class JobService:
             raise JobError("Job läuft bereits")
         if from_stage is not None and from_stage not in stages_of_kind(job.kind):
             raise JobError(f"Unbekannte Stufe: {from_stage}")
-        self.store.update(job_id, status="queued", error="", message="", from_stage=from_stage, finished_at=None)
+        self.store.update(job_id, status="queued", error="", message="", activity=None, from_stage=from_stage,
+                          finished_at=None)
         self._wake()
 
     def _options(self, data: dict | None, base: dict | None = None) -> dict:
@@ -342,7 +343,7 @@ class JobService:
         saved = clarify.save_answers(job_dir, answers)
         EpisodeLog(job_dir / "log.jsonl").write(
             "answers", stage="research", answered=sum(1 for a in saved if a["answer"]), questions=len(saved))
-        self.store.update(job_id, status="queued", message="Antworten erhalten", finished_at=None)
+        self.store.update(job_id, status="queued", activity=None, message="Antworten erhalten", finished_at=None)
         self._wake()
 
     async def cancel(self, job_id: str) -> None:
@@ -460,7 +461,14 @@ class Worker:
         lane = self.lane_of(job)
 
         async def progress(stage: str, message: str) -> None:
-            self.store.update(job.id, stage=stage, message=message)
+            values = {"stage": stage, "message": message, "activity": None}  # a new step: the old line is stale
+            if (self.store.get(job.id) or job).stage != stage:
+                values["stage_started_at"] = now()
+            self.store.update(job.id, **values)
+            await self._emit(job.id, "progress")
+
+        async def activity(text: str) -> None:
+            self.store.update(job.id, activity=text[:200])
             await self._emit(job.id, "progress")
 
         async def set_title(title: str) -> None:
@@ -474,6 +482,7 @@ class Worker:
         try:
             ctx = self.context_factory(job_dir)
             ctx.on_title = set_title
+            ctx.on_activity = activity
             task = asyncio.create_task(run_pipeline(ctx, progress=progress, from_stage=job.from_stage, kind=job.kind))
             self._running[lane] = (job.id, task)
             await task
@@ -481,7 +490,7 @@ class Worker:
             if job.id in self._cancel_requested:
                 self._cancel_requested.discard(job.id)
                 self.store.update(
-                    job.id, status="cancelled", message="Abgebrochen", from_stage=None,
+                    job.id, status="cancelled", activity=None, message="Abgebrochen", from_stage=None,
                     finished_at=now(), cost_usd=episode_cost(job_dir),
                 )
                 self._running.pop(lane, None)
@@ -493,7 +502,7 @@ class Worker:
             raise
         except NeedsInput as exc:
             self.store.update(
-                job.id, status="waiting", message=f"Wartet auf deine Antworten ({len(exc.questions)} Rückfragen)",
+                job.id, status="waiting", activity=None, message=f"Wartet auf deine Antworten ({len(exc.questions)} Rückfragen)",
                 cost_usd=episode_cost(job_dir),
             )
             self._running.pop(lane, None)
@@ -503,7 +512,7 @@ class Worker:
             log.exception("Job %s failed", job.id)
             stage = (self.store.get(job.id) or job).stage
             self.store.update(
-                job.id, status="failed", error=format_error(exc, stage),
+                job.id, status="failed", activity=None, error=format_error(exc, stage),
                 from_stage=None, finished_at=now(), cost_usd=episode_cost(job_dir),
             )
             self._running.pop(lane, None)
@@ -516,7 +525,7 @@ class Worker:
             self._finish(job, job_dir)
         except Exception as exc:  # e.g. a broken result file: fail this job, never the lane
             log.exception("Finishing job %s failed", job.id)
-            self.store.update(job.id, status="failed", error=format_error(exc, job.stage), from_stage=None,
+            self.store.update(job.id, status="failed", activity=None, error=format_error(exc, job.stage), from_stage=None,
                               finished_at=now(), cost_usd=episode_cost(job_dir))
             await self._emit(job.id, "failed")
             return
@@ -527,19 +536,19 @@ class Worker:
         if job.kind == "plan":
             plan = json.loads((job_dir / graph_plan.RESULT_FILE).read_text(encoding="utf-8"))
             self.store.update(
-                job.id, status="done", stage="", message=f"Planung fertig: {len(plan['parts'])} Folgen geplant",
+                job.id, status="done", stage="", activity=None, message=f"Planung fertig: {len(plan['parts'])} Folgen geplant",
                 from_stage=None, title=plan["title"][:120], finished_at=now(), cost_usd=episode_cost(job_dir),
             )
         elif job.kind == "expand":
             result = json.loads((job_dir / expand_stage.RESULT_FILE).read_text(encoding="utf-8"))
             self.store.update(
-                job.id, status="done", stage="", message=f"{len(result['nodes'])} Vorschläge", from_stage=None,
+                job.id, status="done", stage="", activity=None, message=f"{len(result['nodes'])} Vorschläge", from_stage=None,
                 finished_at=now(), cost_usd=episode_cost(job_dir),
             )
         else:
             episode = json.loads((job_dir / "episode.json").read_text(encoding="utf-8"))
             self.store.update(
-                job.id, status="done", stage="", message="Fertig", from_stage=None,
+                job.id, status="done", stage="", activity=None, message="Fertig", from_stage=None,
                 title=episode["title"], duration_s=episode["duration_seconds"],
                 finished_at=now(), cost_usd=episode_cost(job_dir),
             )

@@ -70,7 +70,7 @@ def topological(graph: GraphStore, node_ids: set[str]) -> list[str]:
 
 def register(app: FastAPI, *, settings, service: JobService, store: JobStore, templates, render: Callable,
              require_user: Callable, check_csrf: Callable, csrf_token: Callable, flash: Callable,
-             redirect: Callable, labels: dict, status_labels: dict) -> None:
+             redirect: Callable, labels: dict, status_labels: dict, job_summary: Callable) -> None:
     graph = service.graph
 
     # --- data -------------------------------------------------------------------------------
@@ -121,6 +121,28 @@ def register(app: FastAPI, *, settings, service: JobService, store: JobStore, te
                             ("Vertiefen" if request.get("mode") == "deepen" else "Erweitern")})
         return out
 
+    def live_jobs() -> list[dict]:
+        """Progress of every running or queued job (episodes, plans, expansions), for the status line and
+        the panels of the graph page. Each has the node it belongs to: ``node_id`` (an episode's own node)
+        or ``base`` (the node an expansion or plan starts from)."""
+        out = []
+        for job in store.list(100, kind=None):
+            if not job.active:
+                continue
+            summary = job_summary(job)
+            if job.kind == "episode":
+                node = graph.by_job(job.id)
+                summary["node_id"] = node["id"] if node else ""
+            else:
+                try:
+                    request = read_json(service.job_dir(job.id) / (
+                        "plan_request.json" if job.kind == "plan" else "expand_request.json"), {})
+                except JobError:
+                    request = {}
+                summary["node_id"] = request.get("base_node_id" if job.kind == "plan" else "node_id") or ""
+            out.append(summary)
+        return out
+
     def tag_tree(tags: list[dict]) -> list[dict]:
         by_parent: dict = {}
         for tag in tags:
@@ -161,6 +183,7 @@ def register(app: FastAPI, *, settings, service: JobService, store: JobStore, te
             "tags": tags,
             "tag_tree": tag_tree(tags),
             "jobs": jobs,
+            "live": live_jobs(),
             "edge_labels": EDGE_LABELS,
         }
 

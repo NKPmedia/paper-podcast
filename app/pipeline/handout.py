@@ -55,7 +55,7 @@ async def run(ctx) -> None:
     model = ctx.settings.script_model
 
     async def ask(prompt: str, schema, resume: str | None = None, step: str = "write", max_turns=None):
-        result = await ctx.claude.run(ClaudeCall(
+        result = await ctx.run_claude(ClaudeCall(
             prompt=prompt, cwd=ctx.job_dir, tools=TOOLS, skills=skills, system_append=ctx.blocks["system"],
             output_schema=json_schema(schema), max_turns=max_turns or ctx.settings.claude_max_turns_script,
             model=model, resume=resume, label="Handout" if step == "write" else f"Handout ({step})",
@@ -68,6 +68,7 @@ async def run(ctx) -> None:
         notes=ctx.path("research.md").read_text(encoding="utf-8"),
         language=opts.language.value, language_name=opts.language.english_name,
     )
+    await ctx.notify(NAME, "Claude schreibt das Handout")
     result = await ask(prompt, Handout)
     session = result.session_id
     handout = Handout.model_validate(result.structured)
@@ -79,10 +80,13 @@ async def run(ctx) -> None:
     # --- plots (one repair round) ---
     for plot in handout.plots:
         plot.name = _safe_name(plot.name)
-    errors = {p.name: render_plot(p.code, figures / f"{p.name}.pdf").error for p in handout.plots}
-    errors = {name: error for name, error in errors.items() if error}
+    errors = {}
+    for number, plot in enumerate(handout.plots, 1):
+        await ctx.notify(NAME, f"Abbildung {number} von {len(handout.plots)} wird gezeichnet: {plot.name}", log=False)
+        if error := render_plot(plot.code, figures / f"{plot.name}.pdf").error:
+            errors[plot.name] = error
     if errors:
-        await ctx.notify(NAME, f"{len(errors)} Abbildung(en) werden repariert")
+        await ctx.notify(NAME, f"{len(errors)} Abbildung(en) werden repariert (Claude)")
         fix_prompt = "These figures could not be rendered:\n\n" + "\n\n".join(
             f"## {name}\n```\n{error}\n```" for name, error in errors.items()
         ) + "\n\nFix only these figures (same names) and follow the rules for plot code."
@@ -109,6 +113,7 @@ async def run(ctx) -> None:
     latex_errors: list[str] = []
     part = ctx.path("handout.pdf.part")
     for attempt in range(LATEX_REPAIRS + 1):
+        await ctx.notify(NAME, f"LaTeX wird gesetzt (Versuch {attempt + 1} von {LATEX_REPAIRS + 1})", log=attempt > 0)
         tex = ""
         try:
             check_body(body)
@@ -132,7 +137,7 @@ async def run(ctx) -> None:
                 "„Fortsetzen“ erneut versuchen oder die Episode ohne Handout neu erzeugen.",
                 "\n\n---\n\n".join(latex_errors),
             )
-        await ctx.notify(NAME, "LaTeX-Fehler im Handout wird korrigiert")
+        await ctx.notify(NAME, f"LaTeX-Fehler im Handout wird korrigiert (Reparatur {attempt + 1} von {LATEX_REPAIRS})")
         fix = await ask(
             "The handout failed to compile with pdflatex:\n\n```\n" + error + "\n```\n\n"
             "Fix the LaTeX document body and return it in full. Follow the rules of the "

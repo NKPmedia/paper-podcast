@@ -98,8 +98,11 @@ async def run(ctx) -> None:
     tools = read_tools(graph, ctx.settings.episodes_dir) + tag_tools(graph)
     label = f"{MODE_LABELS[mode]}: Vorschläge"
     session_id, found = None, []
+    await ctx.notify(NAME, f"Claude sucht Vorschläge zum Knoten „{base['title'][:60]}“")
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        result = await ctx.claude.run(ClaudeCall(
+        if found:
+            await ctx.notify(NAME, f"Vorschläge, Versuch {attempt} von {MAX_ATTEMPTS}: {proposals.retry_reason(found)}")
+        result = await ctx.run_claude(ClaudeCall(
             prompt=prompt, cwd=ctx.job_dir, tools=TOOLS, system_append=ctx.blocks["system"], custom_tools=tools,
             output_schema=json_schema(ExpansionResult), max_turns=MAX_TURNS, model=model, resume=session_id,
             label=label if attempt == 1 else f"{label} (Nachbesserung)",
@@ -121,6 +124,7 @@ async def run(ctx) -> None:
             f"Claude hat nach {MAX_ATTEMPTS} Versuchen keine brauchbaren Vorschläge geliefert ({'; '.join(found)}). "
             "Mit „Fortsetzen“ erneut versuchen.", "\n".join(found))
 
+    await ctx.notify(NAME, f"{len(expansion.nodes)} Knoten werden angelegt")
     node_options = option_dict(options)
     created = []
     for proposal in expansion.nodes:

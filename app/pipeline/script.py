@@ -126,7 +126,9 @@ async def run(ctx) -> None:
     session_id = None
     problems: list[str] = []
     for attempt in range(1, MAX_ATTEMPTS + 1):
-        result = await ctx.claude.run(
+        await ctx.notify(NAME, f"Skript, Versuch {attempt} von {MAX_ATTEMPTS}"
+                         + (f": {problems_in_german(problems)}" if problems else ""))
+        result = await ctx.run_claude(
             ClaudeCall(
                 prompt=prompt,
                 cwd=ctx.job_dir,
@@ -152,6 +154,7 @@ async def run(ctx) -> None:
             attempt=attempt, words=script.word_count if script else None, problems=problems,
         )
         if not problems:
+            await ctx.notify(NAME, "Skript wird geprüft und gespeichert")
             ctx.path("script.json").write_text(
                 script.model_dump_json(indent=2), encoding="utf-8"
             )

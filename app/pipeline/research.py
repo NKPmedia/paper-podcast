@@ -174,7 +174,7 @@ async def make_plan(ctx, profile: DepthProfile) -> ResearchPlan:
                           **_common(ctx))
     model = ctx.settings.research_main_model
     tools = read_tools(ctx.graph, episodes_dir)
-    result = await ctx.claude.run(ClaudeCall(
+    result = await ctx.run_claude(ClaudeCall(
         prompt=prompt, cwd=ctx.job_dir, tools=PLAN_TOOLS, custom_tools=tools, system_append=ctx.blocks["system"],
         output_schema=json_schema(ResearchPlan), max_turns=PLAN_TURNS, model=model, label="Rechercheplan",
     ))
@@ -182,7 +182,7 @@ async def make_plan(ctx, profile: DepthProfile) -> ResearchPlan:
     problems = _plan_problems(plan, profile)
     if problems:  # the depth promises this much coverage: ask once more
         _log_claude(ctx, "plan", model, result, scouts=len(plan.tasks), questions=len(plan.key_questions), retry=True)
-        result = await ctx.claude.run(ClaudeCall(
+        result = await ctx.run_claude(ClaudeCall(
             prompt="The plan is not complete yet:\n- " + "\n- ".join(problems)
                    + "\n\nReturn the complete plan again.",
             cwd=ctx.job_dir, tools=PLAN_TOOLS, custom_tools=tools, system_append=ctx.blocks["system"],
@@ -337,12 +337,12 @@ async def _run_scout(ctx, task_id: str, task, plan: ResearchPlan, profile: Depth
         count=profile.candidates_per_scout, searches=profile.searches_per_scout, **_common(ctx),
     )
     model = ctx.settings.research_scout_model
-    result = await ctx.claude.run(ClaudeCall(
+    result = await ctx.run_claude(ClaudeCall(
         prompt=prompt, cwd=ctx.job_dir, tools=SCOUT_TOOLS, skills=skills, system_append=ctx.blocks["system"],
         output_schema=json_schema(ScoutResult), max_turns=profile.scout_turns, model=model,
         label=f"Scout „{task.title}“",
         retry=False,  # run_scouts retries a failed scout once another one has finished
-    ))
+    ), label=f"Scout „{task.title}“")
     candidates = ScoutResult.model_validate(result.structured).candidates
     _log_claude(ctx, f"scout:{task.title}", model, result, candidates=len(candidates))
     _write_json(out, [c.model_dump() for c in candidates])
@@ -472,7 +472,7 @@ async def select_papers(ctx, candidates: list[RankedCandidate], plan: ResearchPl
         budget=profile.read_budget, **_common(ctx),
     )
     model = ctx.settings.research_main_model
-    result = await ctx.claude.run(ClaudeCall(
+    result = await ctx.run_claude(ClaudeCall(
         prompt=prompt, cwd=ctx.job_dir, tools=[], system_append=ctx.blocks["system"],
         output_schema=json_schema(Selection), max_turns=3, model=model, label="Auswahl der Paper",
     ))
@@ -580,7 +580,7 @@ async def read_and_write_notes(ctx, candidates, selection, plan, reading, profil
         graph=graph_context.neighbor_context(ctx.settings, ctx.graph, ctx.job_dir.name), **_common(ctx),
     )
     model = ctx.settings.research_main_model
-    result = await ctx.claude.run(ClaudeCall(
+    result = await ctx.run_claude(ClaudeCall(
         prompt=prompt, cwd=ctx.job_dir, tools=READ_TOOLS, skills=skills, system_append=ctx.blocks["system"],
         custom_tools=read_tools(ctx.graph, ctx.settings.episodes_dir),
         output_schema=json_schema(ResearchResult), max_turns=profile.main_turns, model=model,
@@ -625,13 +625,19 @@ async def run(ctx) -> None:
     if ctx.path("papers/index.json").exists():
         papers = _read_json(ctx.path("papers/index.json"))
     else:
-        await ctx.notify(NAME, f"{len(selection.selected)} Paper werden heruntergeladen und vermessen")
+        chosen = [by_id[p.id] for p in selection.selected]
+        await ctx.notify(NAME, f"{len(chosen)} Paper werden heruntergeladen und vermessen")
+
+        async def downloading(number: int, total: int, candidate) -> None:
+            await ctx.notify(NAME, f"Lade Paper {number} von {total}: {candidate.title[:90]}", log=False)
+
         files = await download_all(
-            [by_id[p.id] for p in selection.selected],
+            chosen,
             ctx.path("papers"),
             max_bytes=ctx.settings.download_max_mb * 1024 * 1024,
             max_chars=ctx.settings.paper_max_chars,
             timeout_s=ctx.settings.download_timeout_s,
+            progress=downloading,
             **ctx.download_options,
         )
         papers = to_index(files)
