@@ -308,7 +308,18 @@
       if (!response.ok) throw new Error(response.status);
       if (state.selected !== id) return;
       const scroll = panel.scrollTop;
+      // what the listener typed or generated in the planned node's form (title, topic, goal) survives the refresh
+      const kept = Array.from(panelContent.querySelectorAll("[data-keep][data-touched]")).map((el) => [el.name, el.value]);
+      const editOpen = !!panelContent.querySelector("details.planned-edit[open]");
+      const nodeId = panelContent.querySelector("[data-panel-node]")?.dataset.panelNode;
       panelContent.innerHTML = await response.text();
+      if (nodeId && panelContent.querySelector("[data-panel-node]")?.dataset.panelNode === nodeId) {
+        for (const [name, value] of kept) {
+          const el = panelContent.querySelector(`[data-keep][name="${name}"]`);
+          if (el) { el.value = value; el.dataset.touched = "1"; }
+        }
+        if (editOpen) panelContent.querySelector("details.planned-edit")?.setAttribute("open", "");
+      }
       panel.scrollTop = scroll;
       paintPanel();
     } catch (e) {

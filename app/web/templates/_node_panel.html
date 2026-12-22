@@ -39,7 +39,7 @@
 
   {% if not n.job_id %}
   <h3>Bearbeiten</h3>
-  <details class="action-form"><summary>Titel, Thema, Ziel und Optionen</summary>{{ g.planned_form(view) }}</details>
+  <details class="action-form planned-edit"><summary>Titel, Thema, Ziel und Optionen</summary>{{ g.planned_form(view) }}</details>
   <div class="actions stacked">{{ g.remove_form(view) }}</div>
   {% endif %}
 </div>

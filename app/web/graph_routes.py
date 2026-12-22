@@ -10,6 +10,7 @@ Every mutation checks the CSRF token and turns ``GraphError`` / ``JobError`` int
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from pathlib import Path
@@ -21,8 +22,9 @@ from fastapi.responses import JSONResponse, Response
 from app import library
 from app.db import JobStore
 from app.graph import EDGE_LABELS, STRUCTURAL, GraphError, GraphStore
-from app.jobs import JobError, JobService
-from app.models import EPISODE_OPTION_KEYS, EpisodeOptions, option_dict
+from app.jobs import JobError, JobService, episode_cost
+from app.models import EPISODE_OPTION_KEYS, EpisodeOptions, Language, option_dict
+from app.titles import TitleError, TitleSuggester, log_cost
 
 NODE_ID = re.compile(r"\b(n[0-9a-f]{8})\b")
 COUNT_CHOICES = {"expand": (0, 3, 4, 5), "plan": (0, 4, 6, 8, 10, 12)}
@@ -70,7 +72,8 @@ def topological(graph: GraphStore, node_ids: set[str]) -> list[str]:
 
 def register(app: FastAPI, *, settings, service: JobService, store: JobStore, templates, render: Callable,
              require_user: Callable, check_csrf: Callable, csrf_token: Callable, flash: Callable,
-             redirect: Callable, labels: dict, status_labels: dict, job_summary: Callable) -> None:
+             redirect: Callable, labels: dict, status_labels: dict, job_summary: Callable,
+             titles: TitleSuggester) -> None:
     graph = service.graph
 
     # --- data -------------------------------------------------------------------------------
@@ -272,6 +275,8 @@ def register(app: FastAPI, *, settings, service: JobService, store: JobStore, te
         ok, url = True, None
         try:
             result = work(form)
+            if inspect.isawaitable(result):
+                result = await result
             message, url = result if isinstance(result, tuple) else (result, None)
         except (GraphError, JobError) as exc:
             ok, message = False, str(exc)
@@ -445,6 +450,99 @@ def register(app: FastAPI, *, settings, service: JobService, store: JobStore, te
             service.add_planned(node["id"], item["title"], item["topic"], goal=item.get("why", ""),
                                 kind="builds_on", why=item.get("why", ""))
             return f"„{item['title']}“ ist jetzt als geplante Folge im Graphen."
+
+        return await mutate(request, work, f"/episodes/{job_id}")
+
+    # --- titles ---------------------------------------------------------------------------------------
+
+    def title_failure(message: str, status: int) -> JSONResponse:
+        return JSONResponse({"ok": False, "error": message}, status_code=status)
+
+    async def suggest_title(request: Request, prepare: Callable) -> JSONResponse:
+        """The shared part of the two suggestion endpoints: login, CSRF, one Claude call, JSON ``{ok, title}``.
+
+        ``prepare(form)`` returns ``(arguments for TitleSuggester.suggest, on_done(model, result))`` or raises
+        ``LookupError`` (404) / ``JobError`` / ``GraphError`` (400). A suggestion changes nothing."""
+        if not request.session.get("user"):
+            return title_failure("Bitte neu anmelden.", 401)
+        form = await request.form()
+        check_csrf(request, str(form.get("csrf", "")) or request.headers.get("x-csrf-token", ""))
+        try:
+            arguments, on_done = prepare(form)
+        except LookupError as exc:
+            return title_failure(str(exc), 404)
+        except (GraphError, JobError) as exc:
+            return title_failure(str(exc), 400)
+        try:
+            title, result = await titles.suggest(**arguments)
+        except TitleError as exc:
+            return title_failure(exc.message, 502 if exc.details else 400)
+        on_done(titles.model, result)
+        return JSONResponse({"ok": True, "title": title})
+
+    @app.post("/episodes/{job_id}/title/suggest")
+    async def episode_title_suggest(request: Request, job_id: str):
+        def prepare(form):
+            job = store.get(job_id)
+            if job is None:
+                raise LookupError("Episode nicht gefunden.")
+            if job.kind != "episode":
+                raise JobError("Nur Episoden haben einen Titel, den man hier ändern kann.")
+            if job.active:
+                raise JobError("Die Episode läuft gerade – der Titel lässt sich ändern, sobald sie fertig ist.")
+            job_dir = service.job_dir(job_id)
+            options = service.request(job_id).options
+            episode = read_json(job_dir / "episode.json") or read_json(job_dir / "script.json") or {}
+            current = " ".join(str(form.get("title", "")).split()) or job.display_title
+
+            def on_done(model, result):  # the cost belongs to the episode like every other call
+                log_cost(job_dir, model, result)
+                store.update(job_id, cost_usd=episode_cost(job_dir))
+
+            return dict(
+                topic=job.topic, language=options.language, research_mode=options.research_mode, current=current,
+                summary=str(episode.get("summary", "")),
+                chapters=[str(c.get("title", "")) for c in episode.get("chapters", []) if isinstance(c, dict)],
+            ), on_done
+
+        return await suggest_title(request, prepare)
+
+    @app.post("/graph/nodes/{node_id}/title/suggest")
+    async def node_title_suggest(request: Request, node_id: str):
+        """A title for a planned node from what is typed in its form (topic, goal), else from the stored values."""
+        def prepare(form):
+            node = graph.get(node_id)
+            if node is None:
+                raise LookupError("Diesen Knoten gibt es nicht (mehr).")
+            if node["job_id"]:
+                raise GraphError("Das ist schon eine Folge; ihren Titel änderst du auf der Seite der Episode.")
+            try:
+                language = Language(str(form.get("language", "")) or stored_options(node).get("language")
+                                    or settings.default_language)
+            except ValueError:
+                language = Language(settings.default_language)
+            return dict(
+                topic=str(form.get("topic", "")).strip() or node["topic"], language=language,
+                current=" ".join(str(form.get("title", "")).split()) or node["title"],
+                goal=str(form.get("goal", "")).strip() if "goal" in form else node["goal"], covers=node["covers"],
+            ), lambda model, result: None
+
+        return await suggest_title(request, prepare)
+
+    @app.post("/episodes/{job_id}/title")
+    async def episode_title_save(request: Request, job_id: str):
+        """Save a title typed or generated on the episode page (``JobService.set_title``)."""
+        if store.get(job_id) is None:
+            require_user(request)
+            form = await request.form()
+            check_csrf(request, str(form.get("csrf", "")) or request.headers.get("x-csrf-token", ""))
+            if wants_json(request):
+                return title_failure("Episode nicht gefunden.", 404)
+            return render(request, "error.html", 404, message="Episode nicht gefunden.")
+
+        async def work(form):
+            title = await service.set_title(job_id, str(form.get("title", "")))
+            return f"Titel geändert: „{title}“."
 
         return await mutate(request, work, f"/episodes/{job_id}")
 

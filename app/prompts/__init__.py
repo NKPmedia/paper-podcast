@@ -15,6 +15,7 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from app.config import APP_DIR
+from app.models import TITLE_RULE, Language
 
 DEFAULTS_DIR = APP_DIR / "prompts" / "defaults"
 STAGES_DIR = APP_DIR / "prompts" / "stages"
@@ -87,5 +88,12 @@ class PromptStore:
         return blocks
 
 
+_env.globals["title_rule"] = TITLE_RULE  # the one rule for titles, used by every stage that names something
+OVERVIEW_WORDS = {lang.english_name: lang.overview_word for lang in Language}
+
+
 def render_stage(stage: str, **context) -> str:
+    """Render ``stages/<stage>.md.j2``. ``overview_word`` ("Überblick") follows ``language_name``."""
+    if "overview_word" not in context and context.get("language_name") in OVERVIEW_WORDS:
+        context["overview_word"] = OVERVIEW_WORDS[context["language_name"]]
     return _env.get_template(f"{stage}.md.j2").render(**context)

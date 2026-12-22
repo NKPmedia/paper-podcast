@@ -7,6 +7,24 @@
   <p class="muted"><a href="/">← Alle Episoden</a></p>
   <h1>{{ job.display_title }}</h1>
   {% if job.title %}<p class="muted">Thema: {{ job.topic }}</p>{% endif %}
+  {% if not job.active %}
+  <details class="action-form title-edit">
+    <summary>Titel ändern</summary>
+    <form method="post" action="/episodes/{{ job.id }}/title" data-ajax>
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <div class="title-field">
+        <label for="episode-title">Titel</label>
+        <input id="episode-title" name="title" value="{{ job.display_title }}" maxlength="120" required data-title-input>
+        <p class="form-msg" data-title-msg role="status" hidden></p>
+      </div>
+      <div class="actions">
+        <button type="button" data-title-generate="/episodes/{{ job.id }}/title/suggest">✨ Titel generieren</button>
+        <button class="primary">Speichern</button>
+      </div>
+      <p class="hint">Der Vorschlag ersetzt nichts, bis du auf „Speichern“ drückst.{% if has_handout %} Das Handout (PDF) behält den bisherigen Titel.{% endif %}</p>
+    </form>
+  </details>
+  {% endif %}
   <p class="meta">
     <span class="badge {{ job.status }}" data-field="status">{{ status_labels[job.status] }}</span>
     {{ lengths.get(options.get("length"), "") }} · Recherche {{ depths.get(options.get("research_depth"), "") }}{% if options.get("handout") %} · mit Handout{% endif %}{% if options.get("audience") == "newcomer" %} · für Neueinsteiger{% endif %}{% if options.get("source_filter", "all") != "all" %} · {{ {"peer_reviewed": "nur peer-reviewed", "top": "nur Top-Quellen"}[options.source_filter] }}{% endif %}{% if options.get("research_mode") == "overview" %} · Überblick (Reviews zuerst){% endif %} · Stimme: {% if tts_used %}{{ tts_labels.get(tts_used, tts_used) }}{% if tts_used != tts_planned %} (Ersatz für {{ tts_labels[tts_planned] }}){% endif %}{% else %}{{ tts_labels[tts_planned] }}{% endif %} · {{ languages.get(options.get("language", "de"), "") }}

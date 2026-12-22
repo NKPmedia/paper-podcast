@@ -31,6 +31,11 @@ class Language(str, Enum):
     def english_name(self) -> str:
         return {"de": "German", "en": "English"}[self.value]
 
+    @property
+    def overview_word(self) -> str:
+        """The word that starts the title of an overview episode ("Überblick: Offline RL")."""
+        return {"de": "Überblick", "en": "Overview"}[self.value]
+
 
 class Audience(str, Enum):
     """What the listener already knows from earlier episodes."""
@@ -72,6 +77,23 @@ class EpisodeOptions(BaseModel):
     source_filter: SourceFilter = SourceFilter.all
     # "overview": map a whole field, recent reviews and surveys first (used for planning a branch).
     research_mode: Literal["episode", "overview"] = "episode"
+
+
+# --- Titles --------------------------------------------------------------------
+
+# THE rule for every title of an episode, a planned node or a plan. The field descriptions below and the
+# prompt templates (as ``title_rule``, see ``app.prompts.render_stage``) all use this one text.
+TITLE_RULE = (
+    "A plain label in the episode language, 2 to 6 words, at most 60 characters. It says what the episode is "
+    "about, using the key term(s) of the requested topic (method, paper, phenomenon), so that someone scanning "
+    "the episode list recognises the topic at once. A general episode on a whole field (an overview) starts "
+    "with the overview word, 'Überblick: Offline RL' in German, 'Overview: Offline RL' in English. A specific "
+    "episode names the term plus at most its concrete angle, e.g. 'Offline RL: Conservative Q-Learning'. No "
+    "teaser, riddle, pun, metaphor, question, full sentence or other decoration (bad: 'Learning without a "
+    "simulator: can data alone be enough?'); never a long request copied verbatim. Established technical terms "
+    "stay as they are."
+)
+MAX_TITLE_CHARS = 60  # the hard limit named in TITLE_RULE
 
 
 class EpisodeRequest(BaseModel):
@@ -183,8 +205,7 @@ class Selection(BaseModel):
 
 
 class ResearchResult(BaseModel):
-    title_suggestion: str = Field(description="Episode title in the episode language: short (at most 60 "
-                                              "characters), concrete and intriguing")
+    title_suggestion: str = Field(description=f"Episode title. {TITLE_RULE}")
     notes: str = Field(description="Detailed research notes as Markdown, in English")
     podcast_material: str = Field(
         description="Markdown, in English: examples, analogies, surprising facts, anecdotes and "
@@ -213,8 +234,7 @@ class EpisodeReference(BaseModel):
 
 
 class Script(BaseModel):
-    title: str = Field(description="Episode title in the episode language: short (at most 60 characters), concrete "
-                                   "and intriguing; not a restatement of the topic, no colon subtitle needed")
+    title: str = Field(description=f"Episode title. {TITLE_RULE}")
     summary: str = Field(description="Show notes in the episode language: two or three sentences")
     chapters: list[Chapter]
     handout_items: list[str] = Field(
@@ -243,7 +263,7 @@ MAX_FOLLOW_UPS = 5
 
 
 class FollowUp(BaseModel):
-    title: str = Field(description="Working title in the episode language, at most 60 characters")
+    title: str = Field(description=f"Working title. {TITLE_RULE}")
     topic: str = Field(description="The request for the new episode in the episode language, one to three "
                                    "sentences, understandable on its own (it becomes the topic of a new episode)")
     why: str = Field(description="One sentence in the episode language: what the listener gains, and how it "
@@ -272,7 +292,7 @@ EdgeKind = Literal["builds_on", "deepens", "broadens"]
 
 
 class ExpandedNode(BaseModel):
-    title: str = Field(description="Working title in the episode language, at most 60 characters")
+    title: str = Field(description=f"Working title. {TITLE_RULE}")
     topic: str = Field(description="The request for this episode in the episode language, two to four sentences, "
                                    "understandable on its own; name the core papers, methods or authors")
     goal: str = Field(description="One or two sentences in the episode language: what the listener understands "
@@ -293,7 +313,7 @@ class ExpansionResult(BaseModel):
 
 
 class PlannedPart(BaseModel):
-    title: str = Field(description="Working title in the episode language, at most 60 characters")
+    title: str = Field(description=f"Working title. {TITLE_RULE}")
     topic: str = Field(description="The request for this episode in the episode language, two to four sentences, "
                                    "understandable on its own; name the core papers, methods or authors")
     goal: str = Field(description="One or two sentences in the episode language: what the listener understands "
@@ -315,7 +335,7 @@ class PlannedPart(BaseModel):
 
 
 class GraphPlanResult(BaseModel):
-    title: str = Field(description="Title of the plan in the episode language, at most 60 characters")
+    title: str = Field(description=f"Title of the whole plan (a series on one field). {TITLE_RULE}")
     arc: str = Field(description="The common thread in the episode language, two to four sentences: where the plan "
                                  "starts, where it leads and why in this order")
     parts: list[PlannedPart] = Field(description="The planned parts that do not exist yet, in order")
@@ -352,3 +372,10 @@ class PlotFixes(BaseModel):
 
 def json_schema(model: type[BaseModel]) -> dict:
     return {"type": "json_schema", "schema": model.model_json_schema()}
+
+
+# --- Title suggestion (the "Titel generieren" button) ---------------------------------
+
+
+class TitleSuggestion(BaseModel):
+    title: str = Field(description=f"The new title. {TITLE_RULE}")

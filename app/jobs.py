@@ -15,7 +15,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Callable, Iterable, Protocol
 
@@ -27,8 +29,8 @@ from app.models import (
     EPISODE_OPTION_KEYS, EpisodeOptions, EpisodeRequest, ResearchDepth, option_dict, options_from_dict,
 )
 from app.pipeline import (
-    RESULT_FILES, EpisodeContext, EpisodeLog, clarify, create_job, current_title, load_context, run_pipeline,
-    stages_of_kind,
+    CUSTOM_TITLE_FILE, RESULT_FILES, EpisodeContext, EpisodeLog, clarify, create_job, current_title, load_context,
+    run_pipeline, stages_of_kind,
 )
 from app.pipeline import expand as expand_stage
 from app.pipeline import graph_plan, proposals
@@ -60,6 +62,35 @@ def episode_cost(job_dir: Path) -> float | None:
 
 class JobError(RuntimeError):
     pass
+
+
+MAX_TITLE = 120  # characters of a title set by hand
+
+
+def _write_json_atomic(path: Path, data: dict) -> None:
+    """Replace a JSON file in one step, so a crash never leaves a half-written one."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _retag_mp3(path: Path, title: str) -> None:
+    """Set the title tag of an MP3 by stream copy (no re-encoding): chapters, cover and the other tags stay.
+
+    ``-copyts`` keeps the chapter marks exact (without it ffmpeg shifts them by the encoder delay, ~25 ms).
+    Writes a temporary file next to it and replaces the original only when ffmpeg succeeded."""
+    tmp = path.with_name("episode.retag.mp3")
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", str(path), "-copyts", "-map", "0", "-c", "copy",
+             "-map_metadata", "0", "-map_chapters", "0", "-metadata", f"title={title}",
+             "-id3v2_version", "3", "-write_id3v1", "1", str(tmp)],
+            capture_output=True, text=True, timeout=300)
+        if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+            raise RuntimeError(proc.stderr[-500:] or "ffmpeg wrote no file")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 MAX_COUNT = 12  # most nodes a user may ask an expansion or plan for
@@ -132,6 +163,47 @@ class JobService:
             raise
         self._wake()
         return job
+
+    async def set_title(self, job_id: str, title: str) -> str:
+        """Set the title of an episode that is not running, and make every place agree: the job (list, player),
+        its graph node, ``script.json`` and ``episode.json`` (the feed, the library, a later resume), and the
+        title tag of ``episode.mp3``. Returns the cleaned title.
+
+        The handout PDF is not rebuilt. A failing ffmpeg keeps the old MP3 (and is logged); the title is
+        saved all the same. ``custom_title.txt`` makes the title survive a rerun of the research or script stage."""
+        job = self._get(job_id)
+        if job.kind != "episode":
+            raise JobError("Nur Episoden haben einen Titel, den man hier ändern kann.")
+        if job.active:
+            raise JobError("Die Episode läuft gerade – der Titel lässt sich ändern, sobald sie fertig ist.")
+        title = " ".join((title or "").split())
+        if not title:
+            raise JobError("Bitte gib einen Titel ein.")
+        if len(title) > MAX_TITLE:
+            raise JobError(f"Der Titel darf höchstens {MAX_TITLE} Zeichen lang sein (jetzt {len(title)}).")
+        job_dir = self.job_dir(job_id)
+        for name in ("script.json", "episode.json"):
+            path = job_dir / name
+            if path.exists():
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                except ValueError as exc:
+                    raise JobError(f"{name} ist beschädigt; der Titel wurde nicht geändert.") from exc
+                if isinstance(data, dict):
+                    data["title"] = title
+                    _write_json_atomic(path, data)
+        (job_dir / CUSTOM_TITLE_FILE).write_text(title, encoding="utf-8")
+        self.store.update(job_id, title=title)
+        if node := self.graph.by_job(job_id):
+            self.graph.update_node(node["id"], title=title)
+        mp3 = job_dir / "episode.mp3"
+        if mp3.exists():
+            try:
+                await asyncio.to_thread(_retag_mp3, mp3, title)
+            except Exception as exc:  # the old MP3 stays; the title is saved anyway
+                log.warning("Could not retag %s: %s", mp3, exc)
+                EpisodeLog(job_dir / "log.jsonl").write("title_retag_failed", stage="audio", error=str(exc)[:500])
+        return title
 
     def retry(self, job_id: str, from_stage: str | None = None) -> None:
         job = self._get(job_id)

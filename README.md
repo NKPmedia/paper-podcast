@@ -18,6 +18,13 @@ See [PLAN.md](PLAN.md) for the full design. Implemented so far:
 > `/data/episodes` first if you want to keep the MP3s. The Telegram bot is gone;
 > stored Telegram settings are ignored.
 
+Episode titles are short labels built from the topic's own key terms ("Überblick: Offline RL",
+"Offline RL: Conservative Q-Learning"), following one rule (`TITLE_RULE` in `app/models.py`). On the episode page
+(**Titel ändern**) and in the form of a planned node in the graph, **✨ Titel generieren** asks Claude (the small
+scout model, one call at a time, independent of the episode queue) for a new suggestion; it only fills the field,
+**Speichern** applies it everywhere (list, graph, feed, `script.json`/`episode.json` and the title tag of the MP3;
+the handout PDF keeps its old title).
+
 ## Prebuilt image (GitHub Actions)
 
 On every push, GitHub Actions runs the tests and, if they pass, builds the Docker image

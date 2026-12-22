@@ -141,9 +141,16 @@ Recherche {{ option_labels.depths.get(o.get("research_depth"), "Normal") }} · {
 {% set n = view.n %}
 <form method="post" action="/graph/nodes/{{ n.id }}/options" data-ajax class="planned-options">
   {{ csrf_field(next) }}
-  <label>Titel <input name="title" value="{{ n.title }}" maxlength="120" required></label>
-  <label>Thema <span class="hint">daraus entsteht die Folge</span> <textarea name="topic" rows="3" required>{{ n.topic }}</textarea></label>
-  <label>Ziel <textarea name="goal" rows="2">{{ n.goal }}</textarea></label>
+  <div class="title-field">
+    <label for="title-{{ n.id }}">Titel</label>
+    <div class="title-row">
+      <input id="title-{{ n.id }}" name="title" value="{{ n.title }}" maxlength="120" required data-title-input data-keep>
+      <button type="button" data-title-generate="/graph/nodes/{{ n.id }}/title/suggest">✨ Titel generieren</button>
+    </div>
+    <p class="form-msg" data-title-msg role="status" hidden></p>
+  </div>
+  <label>Thema <span class="hint">daraus entsteht die Folge</span> <textarea name="topic" rows="3" required data-keep>{{ n.topic }}</textarea></label>
+  <label>Ziel <textarea name="goal" rows="2" data-keep>{{ n.goal }}</textarea></label>
   {{ option_fields(view.form) }}
   <button>Speichern</button>
 </form>

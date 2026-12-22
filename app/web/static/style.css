@@ -259,6 +259,11 @@ details.action-form > summary { font-weight: 600; padding: 4px 0; }
 details.action-form[open] > summary { margin-bottom: 6px; }
 details.more-options { margin: 8px 0; }
 .job-line { margin: 6px 0; padding: 6px 10px; border-radius: 8px; background: var(--code-bg); border-left: 3px solid var(--accent); }
+.title-field { margin: 8px 0; }
+.title-field > label { margin: 0 0 4px; }
+.title-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.title-row input { flex: 1 1 14rem; min-width: 0; width: auto; }
+.title-row button { flex: 0 0 auto; }
 .form-msg { margin: 4px 0; font-size: 0.9rem; }
 .form-msg.error { color: var(--danger); font-weight: 600; }
 .form-msg.ok { color: var(--ok); }

@@ -54,7 +54,9 @@ Do not propose a node that repeats one of these (building on one is fine; say so
 {% if tag_tree %}{{ tag_tree }}{% else %}(no tags yet){% endif %}
 
    Give each node 2 to 5 tags, reusing existing ones wherever one fits. Create a new tag with `create_tag` only when nothing fits (with a one-line description and a fitting parent). Tags are short noun phrases in English.
-5. Write the `rationale`: why these proposals and what you left out.
+5. Every `title` is a label for the episode list, written in {{ language_name }}.
+{% filter indent(3) %}{% include "title_rule.md.j2" %}{% endfilter %}
+6. Write the `rationale`: why these proposals and what you left out.
 
 # Language
 

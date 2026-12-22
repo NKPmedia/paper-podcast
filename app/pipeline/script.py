@@ -17,9 +17,10 @@ from app.claude import ClaudeCall
 from app.models import Script, Source, json_schema
 from app.errors import PodcastError
 from app.graph_tools import read_tools
-from app.pipeline import clarify
+from app.pipeline import clarify, custom_title
 from app.pipeline.research import papers_for_prompt
 from app.prompts import render_stage
+from app.titles import clean_title
 
 NAME = "script"
 DESCRIPTION = "Claude schreibt das Skript"
@@ -113,6 +114,7 @@ async def run(ctx) -> None:
         "script",
         blocks=ctx.blocks,
         topic=ctx.request.topic,
+        research_mode=opts.research_mode,
         extra_instructions=opts.extra_instructions,
         notes=notes,
         sources=sources,
@@ -155,6 +157,9 @@ async def run(ctx) -> None:
         )
         if not problems:
             await ctx.notify(NAME, "Skript wird geprüft und gespeichert")
+            # A title the listener chose survives a rerun. A title that is too long is cut here: it must not
+            # cost another full script attempt, let alone fail the episode.
+            script.title = custom_title(ctx.job_dir) or clean_title(script.title) or clean_title(ctx.request.topic)
             ctx.path("script.json").write_text(
                 script.model_dump_json(indent=2), encoding="utf-8"
             )

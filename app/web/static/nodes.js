@@ -56,6 +56,67 @@
     }
   });
 
+  // "Titel generieren": asks the server for a suggestion and only FILLS the title input of the same form;
+  // nothing is saved until the form's own save button is pressed. Delegated, because the graph panel's
+  // content is loaded dynamically.
+  const SUGGEST_TIMEOUT_MS = 65000;  // the server gives up after 50 s
+  function titleMessage(form, text, kind) {
+    const box = form.querySelector("[data-title-msg]");
+    if (!box) return;
+    box.hidden = !text;
+    box.textContent = text;
+    box.className = "form-msg" + (kind ? " " + kind : "");
+    box.setAttribute("role", kind === "error" ? "alert" : "status");
+  }
+
+  document.addEventListener("input", (event) => {
+    if (event.target.matches && event.target.matches("[data-keep]")) event.target.dataset.touched = "1";
+  });
+
+  document.addEventListener("click", async (event) => {
+    const button = event.target.closest && event.target.closest("[data-title-generate]");
+    if (!button) return;
+    event.preventDefault();
+    const form = button.closest("form");
+    const input = form && form.querySelector("[data-title-input]");
+    if (!input || button.dataset.busy) return;
+    const label = button.textContent;
+    const controls = Array.from(form.querySelectorAll("button"));
+    const wasDisabled = controls.map((b) => b.disabled);
+    button.dataset.busy = "1";
+    controls.forEach((b) => { b.disabled = true; });
+    button.textContent = "Titel wird generiert …";
+    titleMessage(form, "", "");
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), SUGGEST_TIMEOUT_MS);
+    try {
+      const response = await fetch(button.dataset.titleGenerate, {
+        method: "POST",
+        headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded", "X-CSRF-Token": csrf() },
+        body: new URLSearchParams(new FormData(form)),
+        credentials: "same-origin",
+        signal: abort.signal,
+      });
+      let body = {};
+      try { body = await response.json(); } catch (e) { /* not JSON */ }
+      if (!response.ok || !body.ok || !body.title) {
+        titleMessage(form, body.error || (response.status === 401 ? "Bitte neu anmelden." : `Fehler ${response.status}`), "error");
+        return;
+      }
+      input.value = body.title;
+      input.dataset.touched = "1";  // the graph panel keeps it when it refreshes
+      titleMessage(form, "Vorschlag eingetragen. Mit „Speichern“ übernehmen oder noch einmal generieren.", "ok");
+    } catch (error) {
+      titleMessage(form, abort.signal.aborted ? "Claude hat nicht rechtzeitig geantwortet. Versuch es gleich noch einmal."
+        : "Keine Verbindung zum Server. Bitte noch einmal versuchen.", "error");
+    } finally {
+      clearTimeout(timer);
+      delete button.dataset.busy;
+      button.textContent = label;
+      controls.forEach((b, i) => { b.disabled = wasDisabled[i]; });
+    }
+  });
+
   // A message kept across the reload that followed an ajax action.
   try {
     const text = sessionStorage.getItem("flash");

@@ -24,7 +24,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.assets import FILES as ASSET_FILES
 from app.assets import MAX_UPLOAD_BYTES, AssetError, save_cover, save_jingle
 from app.auth import LoginThrottle, hash_password, verify_password
-from app.claude import claude_auth_configured
+from app.claude import ClaudeRunner, claude_auth_configured
 from app.checks import KeyChecker
 from app.config import Settings, ensure_secrets, get_settings
 from app.errors import split_error
@@ -41,6 +41,7 @@ from app.progress import progress_fields
 from app.pipeline import STAGE_ARTIFACTS, prompt_context, slugify, stages_for, stages_of_kind
 from app.prompts import BLOCK_DESCRIPTIONS, BLOCK_TITLES, PromptStore
 from app.skills import STAGES as SKILL_STAGES
+from app.titles import TitleSuggester
 from app.skills import MAX_ZIP_BYTES, SkillError, SkillStore
 from app.push import PushError, PushNotifier, PushService
 from app.web import graph_routes, pwa, settings_ui
@@ -50,7 +51,7 @@ log = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).resolve().parent
 STAGE_LABELS = {"research": "Recherche", "script": "Skript", "handout": "Handout", "tts": "Sprachausgabe", "audio": "Audio",
-                "memory": "Verknüpfung", "graph_plan": "Planung", "expand": "Vorschläge"}
+                "memory": "Verknüpfung", "title": "Titel", "graph_plan": "Planung", "expand": "Vorschläge"}
 KIND_LABELS = {"episode": "Folge", "plan": "Planung", "expand": "Erweitern"}
 STATUS_LABELS = {
     "queued": "Wartet",
@@ -141,6 +142,7 @@ def create_app(
     start_worker: bool = True,
     key_checker: KeyChecker | None = None,
     push_service: PushService | None = None,
+    claude_runner: ClaudeRunner | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
@@ -157,6 +159,8 @@ def create_app(
     checker = key_checker or KeyChecker(settings)
     push = push_service or PushService(settings)
     worker.listeners.append(PushNotifier(push, service))
+    # The "Titel generieren" calls: their own runner, so they never wait in the episodes' process queue.
+    titles = TitleSuggester(settings, claude_runner)
 
     tz = ZoneInfo(settings.timezone)
 
@@ -183,6 +187,7 @@ def create_app(
     app.state.worker = worker
     app.state.setup_code = setup_code
     app.state.push = push
+    app.state.titles = titles
     app.add_middleware(
         SessionMiddleware,
         secret_key=settings.session_secret,
@@ -415,7 +420,7 @@ def create_app(
         app, settings=settings, service=service, store=store, templates=templates, render=render,
         require_user=require_user, check_csrf=check_csrf, csrf_token=csrf_token, flash=flash, redirect=redirect,
         labels=OPTION_LABELS, status_labels={**STATUS_LABELS, "planned": "Geplant"},
-        job_summary=lambda job: job_summary(job),
+        job_summary=lambda job: job_summary(job), titles=titles,
     )
 
     # --- episodes -----------------------------------------------------------------

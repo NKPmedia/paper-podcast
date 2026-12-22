@@ -62,6 +62,8 @@ Do not plan a part that repeats one of these. A part may build on one: put its i
 
    Give each part 2 to 5 tags, reusing existing ones wherever one fits. Create a new tag with `create_tag` only when nothing fits (with a one-line description and a fitting parent). Tags are short noun phrases in English.
 6. Write the **arc**: where the plan starts, where it leads, and why in this order.
+7. Titles: the `title` of every part and the `title` of the whole plan follow the rule below. A part that gives a general overview of the field gets the overview word ("{{ overview_word }}: …"); the title of the whole plan is a label of the field, so it starts with it too.
+{% filter indent(3) %}{% include "title_rule.md.j2" %}{% endfilter %}
 {% if wishes %}
 # More wishes of the listener
 

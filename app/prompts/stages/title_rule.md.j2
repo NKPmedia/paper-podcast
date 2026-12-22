@@ -1,0 +1,2 @@
+**Title rule.** {{ title_rule }}{% if research_mode | default("episode") == "overview" %}
+This request is an **overview** of a whole field: the title starts with "{{ overview_word | default("Overview") }}: " followed by the topic's own term.{% endif %}

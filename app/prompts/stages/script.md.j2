@@ -91,5 +91,8 @@ Write the complete podcast script. **The research notes are in English; the scri
 2. Then write the dialogue, using the skills `podcast-dialogue` and `tts-friendly-text`. Weave in the "Podcast material" from the notes: examples, analogies and surprising facts make the conversation come alive.
 3. Check the result against the research notes{% if papers %} and the full texts{% endif %} with the `fact-check` skill and fix it before you answer.
 
+**The title** (`title`) names the requested topic, it does not tease it. Take the key term from the topic above, not from a catchy phrase in the notes.
+{% include "title_rule.md.j2" %}
+
 Length matters: about {{ target_words }} words of spoken text in total.
 Speaker IDs: `host` = {{ host_name }}, `expert` = {{ expert_name }}.

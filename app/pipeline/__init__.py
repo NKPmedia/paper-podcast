@@ -108,7 +108,7 @@ class EpisodeContext:
         )
 
     async def set_title(self, title: str) -> None:
-        title = " ".join((title or "").split())[:120]
+        title = custom_title(self.job_dir) or " ".join((title or "").split())[:120]
         if title and self.on_title:
             maybe = self.on_title(title)
             if maybe is not None:
@@ -118,8 +118,21 @@ class EpisodeContext:
         return self.job_dir / name
 
 
+CUSTOM_TITLE_FILE = "custom_title.txt"
+
+
+def custom_title(job_dir: Path) -> str:
+    """The title the listener set by hand ('' if none); it wins over every title Claude writes."""
+    try:
+        return " ".join((job_dir / CUSTOM_TITLE_FILE).read_text(encoding="utf-8").split())
+    except OSError:
+        return ""
+
+
 def current_title(job_dir: Path) -> str:
-    """The best title known so far: from the script, else from the research notes."""
+    """The best title known so far: the listener's own, else from the script, else from the research notes."""
+    if custom := custom_title(job_dir):
+        return custom
     script = job_dir / "script.json"
     if script.exists():
         return json.loads(script.read_text(encoding="utf-8")).get("title", "")
